@@ -6,10 +6,12 @@
 A cute and adorable batch EPUB converter with a bunny theme!
 """
 
+import html
 import os
 import sys
 import random
 import threading
+import traceback
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject
@@ -516,14 +518,16 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._set_bunny_image("chomp")
         self._message_label.setText(random.choice(WORKING_MESSAGES))
 
+        # Read widget state here, on the GUI thread — the worker must not
+        # touch Qt widgets.
         self._worker_thread = threading.Thread(
             target=self._run_conversion,
-            args=(folder,),
+            args=(folder, self._ocr_cb.isChecked(), self._delete_cb.isChecked()),
             daemon=True,
         )
         self._worker_thread.start()
 
-    def _run_conversion(self, folder: str):
+    def _run_conversion(self, folder: str, ocr_enabled: bool, delete_original: bool):
         signals = self._signals
 
         def on_progress(msg):
@@ -535,22 +539,29 @@ class BunnyBookBreakerWindow(QMainWindow):
         def on_book_done(path, success):
             signals.book_done.emit(Path(path).stem, success)
 
-        result = convert_batch(
-            root_folder=folder,
-            ocr_enabled=self._ocr_cb.isChecked(),
-            delete_original=self._delete_cb.isChecked(),
-            on_progress=on_progress,
-            on_book_start=on_book_start,
-            on_book_done=on_book_done,
-            cancel_check=lambda: self._cancel_event.is_set(),
-        )
-
-        signals.batch_done.emit(
-            result["total"],
-            result["succeeded"],
-            result["failed"],
-            result.get("cancelled", False),
-        )
+        result = {"total": 0, "succeeded": 0, "failed": 0, "cancelled": False}
+        try:
+            result = convert_batch(
+                root_folder=folder,
+                ocr_enabled=ocr_enabled,
+                delete_original=delete_original,
+                on_progress=on_progress,
+                on_book_start=on_book_start,
+                on_book_done=on_book_done,
+                cancel_check=lambda: self._cancel_event.is_set(),
+            )
+        except Exception:
+            signals.log_message.emit(
+                f"FATAL: conversion crashed:\n{traceback.format_exc()}", "error"
+            )
+        finally:
+            # Always emit, or the window is stuck on "Cancelling..." forever
+            signals.batch_done.emit(
+                result["total"],
+                result["succeeded"],
+                result["failed"],
+                result.get("cancelled", False),
+            )
 
     # ── Signal Handlers ───────────────────────────────────────────────
 
@@ -561,7 +572,9 @@ class BunnyBookBreakerWindow(QMainWindow):
             "error": COLORS["error_text"],
         }
         color = color_map.get(level, COLORS["text"])
-        self._log_view.append(f'<span style="color:{color}">{text}</span>')
+        self._log_view.append(
+            f'<span style="color:{color}">{html.escape(text)}</span>'
+        )
         scrollbar = self._log_view.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 

@@ -27,7 +27,6 @@ class SpineItem:
     href: str
     ncx_label: Optional[str]
     classification: str  # "chapter", "dedication", "part_divider", etc.
-    chapter_number: Optional[int]  # For chapters, the sequential number
     content_bytes: bytes = field(repr=False)
 
 
@@ -63,9 +62,9 @@ def parse_epub(epub_path: str) -> ParsedEpub:
     for item in book.get_items_of_type(ebooklib.ITEM_IMAGE):
         images[item.get_name()] = item.get_content()
 
-    # Classify spine items
+    # Classify spine items. Chapter numbering is owned entirely by the
+    # converter (it can split one spine item into many chapters).
     spine_items = []
-    chapter_counter = 0
 
     for item_id, linear in book.spine:
         item = book.get_item_with_id(item_id)
@@ -76,20 +75,13 @@ def parse_epub(epub_path: str) -> ParsedEpub:
         ncx_label = ncx_labels.get(href)
         content = item.get_content()
 
-        # Classify this spine item
         classification = _classify_item(item_id, ncx_label, content)
-
-        chapter_number = None
-        if classification == "chapter":
-            chapter_counter += 1
-            chapter_number = chapter_counter
 
         spine_items.append(SpineItem(
             item_id=item_id,
             href=href,
             ncx_label=ncx_label,
             classification=classification,
-            chapter_number=chapter_number,
             content_bytes=content,
         ))
 

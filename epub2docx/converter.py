@@ -249,7 +249,7 @@ def convert_single_epub(
             # Determine title and filename
             if classification == "chapter":
                 chapter_counter += 1
-                chapter_num = item.chapter_number or chapter_counter
+                chapter_num = chapter_counter
 
                 # Resolve the real chapter title
                 title_text, method = resolve_title(
@@ -368,6 +368,7 @@ def convert_batch(
         if on_book_start:
             on_book_start(epub_path, i, total)
 
+        ok = False
         try:
             ok = convert_single_epub(
                 epub_path,
@@ -386,7 +387,7 @@ def convert_batch(
             failed += 1
 
         if on_book_done:
-            on_book_done(epub_path, ok if "ok" in dir() else False)
+            on_book_done(epub_path, ok)
 
     if on_progress:
         on_progress(f"Batch complete: {succeeded}/{total} succeeded, {failed} failed.")
