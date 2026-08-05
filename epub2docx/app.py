@@ -132,6 +132,15 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._running = False
         self._total_books = 0
 
+        # Decode and scale each bunny once — not per book
+        self._bunny_pixmaps = {}
+        for state, path in BUNNY_IMAGES.items():
+            pixmap = QPixmap(str(path))
+            if not pixmap.isNull():
+                self._bunny_pixmaps[state] = pixmap.scaledToHeight(
+                    BUNNY_IMG_HEIGHT, Qt.TransformationMode.SmoothTransformation
+                )
+
         self._build_ui()
         self._apply_theme()
         self._set_idle()
@@ -440,13 +449,9 @@ class BunnyBookBreakerWindow(QMainWindow):
     # ── Bunny Image ────────────────────────────────────────────────────
 
     def _set_bunny_image(self, state: str):
-        path = BUNNY_IMAGES.get(state, BUNNY_IMAGES["idle"])
-        pixmap = QPixmap(str(path))
-        if not pixmap.isNull():
-            scaled = pixmap.scaledToHeight(
-                BUNNY_IMG_HEIGHT, Qt.TransformationMode.SmoothTransformation
-            )
-            self._bunny_label.setPixmap(scaled)
+        pixmap = self._bunny_pixmaps.get(state) or self._bunny_pixmaps.get("idle")
+        if pixmap is not None:
+            self._bunny_label.setPixmap(pixmap)
         else:
             self._bunny_label.setText(f"[{state}]")
 
@@ -588,6 +593,8 @@ class BunnyBookBreakerWindow(QMainWindow):
     def _on_book_done(self, name: str, success: bool):
         val = self._progress_bar.value()
         self._progress_bar.setValue(val + 1)
+        if not success:
+            self._on_log(f"PROBLEM: {name} did not convert cleanly.", "error")
 
     def _on_batch_done(self, total: int, succeeded: int, failed: int, cancelled: bool):
         self._running = False
@@ -615,6 +622,14 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._progress_label.setStyleSheet(f"color: {COLORS['success_text']};")
 
         QTimer.singleShot(8000, self._set_idle)
+
+    def closeEvent(self, event):
+        # Ask the worker to stop and give it a moment, so we don't tear
+        # down Qt while it is mid-book.
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._cancel_event.set()
+            self._worker_thread.join(timeout=3)
+        event.accept()
 
 
 def main():
