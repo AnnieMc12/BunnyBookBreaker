@@ -17,6 +17,11 @@ from epub2docx.notes_writer import NotesWriter
 from epub2docx.chapter_splitter import should_split, detect_chapters, split_body, extract_orphaned_content
 from epub2docx.constants import ILLEGAL_FILENAME_CHARS, MAX_FILENAME_LENGTH
 
+try:
+    from send2trash import send2trash
+except ImportError:
+    send2trash = None
+
 logger = logging.getLogger(__name__)
 
 # Classifications that produce output files
@@ -106,6 +111,7 @@ def convert_single_epub(
 
     file_counter = 0
     chapter_counter = 0
+    hard_failures = 0  # Parse/write errors — content may be missing
     last_chapter_path = None  # Track last written chapter for orphan appending
 
     for item in parsed.spine_items:
@@ -132,6 +138,7 @@ def convert_single_epub(
                 tree = etree.fromstring(item.content_bytes, parser)
             except Exception as e:
                 notes.add_issue(f"Failed to parse HTML for {item.item_id}: {e}")
+                hard_failures += 1
                 continue
 
         # Find body
@@ -180,6 +187,7 @@ def convert_single_epub(
                             f"Failed to append orphaned content to "
                             f"{last_chapter_path}: {e}"
                         )
+                        hard_failures += 1
 
             sub_chapters = split_body(body, break_indices)
             log(f"  Split {item.item_id} into {len(sub_chapters)} chapters"
@@ -228,6 +236,7 @@ def convert_single_epub(
                 except Exception as e:
                     notes.add_issue(f"Failed to write {filename}: {e}")
                     log(f"  ERROR writing {filename}: {e}")
+                    hard_failures += 1
         else:
             # Normal path: one spine item = one output file.
             ops, unknown_classes = walk_body(body)
@@ -300,19 +309,35 @@ def convert_single_epub(
             except Exception as e:
                 notes.add_issue(f"Failed to write {filename}: {e}")
                 log(f"  ERROR writing {filename}: {e}")
+                hard_failures += 1
+
+    # Delete original if requested — but only when the conversion looks
+    # trustworthy: at least one real chapter written and no parse/write
+    # failures. A single surviving file out of thirty chapters is not
+    # success, and the source must outlive any conversion that lost content.
+    if delete_original:
+        if file_counter > 0 and chapter_counter > 0 and hard_failures == 0:
+            try:
+                if send2trash is not None:
+                    send2trash(epub_path)
+                    log(f"  Moved original to trash: {Path(epub_path).name}")
+                else:
+                    os.remove(epub_path)
+                    log(f"  Deleted original: {Path(epub_path).name}")
+            except Exception as e:
+                log(f"  WARNING: Could not delete original: {e}")
+        else:
+            log(f"  Kept original ({hard_failures} failure(s), "
+                f"{chapter_counter} chapter(s)): {Path(epub_path).name}")
+            notes.add_issue(
+                "Original EPUB was NOT deleted: conversion had failures or "
+                "produced no chapters."
+            )
 
     # Write conversion notes
     notes_path = os.path.join(output_dir, "CONVERSION NOTES.txt")
     notes.write(notes_path)
     log(f"  Notes: CONVERSION NOTES.txt ({len(notes.issues)} issues)")
-
-    # Delete original if requested
-    if delete_original and file_counter > 0:
-        try:
-            os.remove(epub_path)
-            log(f"  Deleted original: {Path(epub_path).name}")
-        except Exception as e:
-            log(f"  WARNING: Could not delete original: {e}")
 
     log(f"  Done: {file_counter} files created.")
     return True

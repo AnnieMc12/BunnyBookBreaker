@@ -70,5 +70,23 @@ class TestDeterminism(unittest.TestCase):
         self.assertIsInstance(BACK_MATTER_KEYWORDS, list)
 
 
+class TestPartDividerSpineIds(unittest.TestCase):
+    """'p1'-style spine IDs must not skip contentful chapters (2.4)."""
+
+    def test_contentful_p_id_is_chapter(self):
+        self.assertEqual(_classify_item("p12", None, PROSE_BODY), "chapter")
+
+    def test_part_label_still_divider(self):
+        self.assertEqual(
+            _classify_item("p1", "Part One", PROSE_BODY), "part_divider"
+        )
+
+    def test_short_body_still_skipped(self):
+        tiny = b"<html><body><p>PART ONE</p></body></html>"
+        self.assertIn(
+            _classify_item("p1", None, tiny), ("image_only", "half_title")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

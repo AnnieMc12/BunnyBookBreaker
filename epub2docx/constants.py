@@ -114,7 +114,10 @@ SPINE_ID_PATTERNS = [
     (re.compile(r"^bm\d*$", re.I), "back_matter"),
     (re.compile(r"^(ack|acknowledgment)$", re.I), "acknowledgments"),
     (re.compile(r"^(cop|copyright)$", re.I), "copyright"),
-    (re.compile(r"^p\d+$", re.I), "part_divider"),
+    # No "^p\d+$" -> part_divider rule here: some toolchains use p1, p2…
+    # for ordinary content pages, and part_divider is skipped entirely.
+    # Real part dividers are still caught by their "Part …" NCX label or
+    # near-empty body in _classify_item.
     (re.compile(r"^(c|ch|chapter)[-_]?(\d+)$", re.I), "chapter"),
 ]
 
