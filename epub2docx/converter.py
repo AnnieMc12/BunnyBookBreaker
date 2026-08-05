@@ -65,6 +65,7 @@ def convert_single_epub(
     epub_path: str,
     ocr_enabled: bool = True,
     delete_original: bool = False,
+    dry_run: bool = False,
     on_progress: Optional[Callable] = None,
     cancel_check: Optional[Callable] = None,
 ) -> bool:
@@ -74,6 +75,8 @@ def convert_single_epub(
         epub_path: Path to the .epub file.
         ocr_enabled: Whether to attempt OCR for image-based titles.
         delete_original: Whether to delete the original EPUB after conversion.
+        dry_run: Report every decision (files, skips, detected splits)
+            without writing or deleting anything.
         on_progress: Callback(message: str) for progress updates.
         cancel_check: Callable that returns True if conversion should be cancelled.
 
@@ -94,7 +97,10 @@ def convert_single_epub(
     epub_name = Path(epub_path).stem
     output_dir = str(Path(epub_path).parent / epub_name)
 
-    log(f"Converting: {Path(epub_path).name}")
+    if dry_run:
+        log(f"[DRY RUN] Analyzing: {Path(epub_path).name}")
+    else:
+        log(f"Converting: {Path(epub_path).name}")
 
     try:
         parsed = parse_epub(epub_path)
@@ -102,7 +108,8 @@ def convert_single_epub(
         log(f"ERROR: Failed to parse EPUB: {e}")
         return False
 
-    os.makedirs(output_dir, exist_ok=True)
+    if not dry_run:
+        os.makedirs(output_dir, exist_ok=True)
 
     notes = NotesWriter(
         book_title=Path(epub_path).name,
@@ -127,6 +134,9 @@ def convert_single_epub(
                 f"{item.item_id} ({classification}): "
                 f"NCX='{item.ncx_label or 'N/A'}'"
             )
+            if dry_run:
+                log(f"  Would skip {item.item_id} ({classification}), "
+                    f"NCX='{item.ncx_label or 'N/A'}'")
             continue
 
         # Parse HTML content
@@ -158,11 +168,12 @@ def convert_single_epub(
         # the entire book is packed into one or two HTML files).
         if classification == "chapter" and should_split(body):
             is_first_content = (chapter_counter == 0)
-            break_indices = detect_chapters(body, is_first_content=is_first_content)
+            detected = detect_chapters(body, is_first_content=is_first_content)
         else:
-            break_indices = None
+            detected = None
 
-        if break_indices is not None:
+        if detected is not None:
+            break_indices, split_strategy = detected
             # This spine item contains multiple chapters — split and
             # process each one individually.
 
@@ -173,28 +184,40 @@ def convert_single_epub(
             if orphan is not None and last_chapter_path is not None:
                 orphan_ops, _, _ = walk_body(orphan.elements)
                 if orphan_ops:
-                    try:
-                        append_to_docx(orphan_ops, last_chapter_path)
-                        log(f"  Appended {orphan.paragraph_count} orphaned "
+                    if dry_run:
+                        log(f"  Would append {orphan.paragraph_count} orphaned "
                             f"paragraphs to previous chapter")
-                        notes.add_issue(
-                            f"{item.item_id}: {orphan.paragraph_count} paragraphs "
-                            f"before first chapter marker appended to previous chapter "
-                            f"(EPUB split mid-chapter across HTML files)."
-                        )
-                    except Exception as e:
-                        notes.add_issue(
-                            f"Failed to append orphaned content to "
-                            f"{last_chapter_path}: {e}"
-                        )
-                        hard_failures += 1
+                    else:
+                        try:
+                            append_to_docx(orphan_ops, last_chapter_path)
+                            log(f"  Appended {orphan.paragraph_count} orphaned "
+                                f"paragraphs to previous chapter")
+                            notes.add_issue(
+                                f"{item.item_id}: {orphan.paragraph_count} paragraphs "
+                                f"before first chapter marker appended to previous chapter "
+                                f"(EPUB split mid-chapter across HTML files)."
+                            )
+                        except Exception as e:
+                            notes.add_issue(
+                                f"Failed to append orphaned content to "
+                                f"{last_chapter_path}: {e}"
+                            )
+                            hard_failures += 1
 
             sub_chapters = split_body(body, break_indices)
-            log(f"  Split {item.item_id} into {len(sub_chapters)} chapters"
-                f" (detected via internal markers)")
+            log(f"  {'Would split' if dry_run else 'Split'} {item.item_id} "
+                f"into {len(sub_chapters)} chapters "
+                f"(strategy: {split_strategy})")
+            if dry_run:
+                for i, sub_ch in enumerate(sub_chapters, start=1):
+                    first_line = " ".join(
+                        "".join(sub_ch.elements.itertext()).split()
+                    )[:70]
+                    log(f"    {i:2d}. [{sub_ch.paragraph_count} paras] {first_line}")
             notes.add_issue(
                 f"{item.item_id}: Detected {len(sub_chapters)} internal "
-                f"chapters via textual heuristics. Split into separate files."
+                f"chapters via textual heuristics ({split_strategy}). "
+                f"Split into separate files."
             )
 
             for sub_ch in sub_chapters:
@@ -233,6 +256,12 @@ def convert_single_epub(
                 filename = f"{file_counter:02d} - {sanitize_filename(file_label)}.docx"
 
                 output_path = os.path.join(output_dir, filename)
+                if dry_run:
+                    log(f"  Would create: {filename}")
+                    notes.add_file(filename)
+                    file_counter += 1
+                    last_chapter_path = output_path
+                    continue
                 try:
                     write_docx(ops, display_title, output_path)
                     notes.add_file(filename)
@@ -310,6 +339,13 @@ def convert_single_epub(
 
             # Write the DOCX
             output_path = os.path.join(output_dir, filename)
+            if dry_run:
+                log(f"  Would create: {filename}")
+                notes.add_file(filename)
+                file_counter += 1
+                if classification == "chapter":
+                    last_chapter_path = output_path
+                continue
             try:
                 write_docx(ops, display_title, output_path)
                 notes.add_file(filename)
@@ -326,7 +362,13 @@ def convert_single_epub(
     # trustworthy: at least one real chapter written and no parse/write
     # failures. A single surviving file out of thirty chapters is not
     # success, and the source must outlive any conversion that lost content.
-    if delete_original:
+    if delete_original and dry_run:
+        if file_counter > 0 and chapter_counter > 0 and hard_failures == 0:
+            log(f"  Would move original to trash: {Path(epub_path).name}")
+        else:
+            log(f"  Would KEEP original (failures or no chapters): "
+                f"{Path(epub_path).name}")
+    elif delete_original:
         if file_counter > 0 and chapter_counter > 0 and hard_failures == 0:
             try:
                 if send2trash is not None:
@@ -344,6 +386,11 @@ def convert_single_epub(
                 "Original EPUB was NOT deleted: conversion had failures or "
                 "produced no chapters."
             )
+
+    if dry_run:
+        log(f"  Dry run done: {file_counter} file(s) would be created, "
+            f"{len(notes.issues)} issue(s). Nothing was written.")
+        return True
 
     # Write conversion notes
     notes_path = os.path.join(output_dir, "CONVERSION NOTES.txt")
@@ -368,6 +415,7 @@ def convert_batch(
     root_folder: str,
     ocr_enabled: bool = True,
     delete_original: bool = False,
+    dry_run: bool = False,
     on_progress: Optional[Callable] = None,
     on_book_start: Optional[Callable] = None,
     on_book_done: Optional[Callable] = None,
@@ -379,6 +427,7 @@ def convert_batch(
         root_folder: Root directory to search for .epub files.
         ocr_enabled: Whether to attempt OCR for image-based titles.
         delete_original: Whether to delete originals after conversion.
+        dry_run: Report decisions without writing or deleting anything.
         on_progress: Callback(message: str) for log messages.
         on_book_start: Callback(book_path: str, index: int, total: int).
         on_book_done: Callback(book_path: str, success: bool).
@@ -410,6 +459,7 @@ def convert_batch(
                 epub_path,
                 ocr_enabled=ocr_enabled,
                 delete_original=delete_original,
+                dry_run=dry_run,
                 on_progress=on_progress,
                 cancel_check=cancel_check,
             )

@@ -162,7 +162,9 @@ def should_split(body) -> bool:
     return p_count >= MIN_PARAGRAPHS_FOR_SPLIT
 
 
-def detect_chapters(body, is_first_content: bool = True) -> Optional[List[int]]:
+def detect_chapters(
+    body, is_first_content: bool = True
+) -> Optional[Tuple[List[int], str]]:
     """Detect chapter boundaries within a body element.
 
     Tries multiple detection strategies and returns the first one
@@ -178,7 +180,7 @@ def detect_chapters(body, is_first_content: bool = True) -> Optional[List[int]]:
             detection pattern.
 
     Returns:
-        A list of block-element indices where chapters start,
+        A (block indices where chapters start, strategy name) tuple,
         or None if no chapter structure was detected.
     """
     blocks = _get_block_elements(body)
@@ -192,21 +194,21 @@ def detect_chapters(body, is_first_content: bool = True) -> Optional[List[int]]:
     if len(breaks) >= MIN_CHAPTER_BREAKS:
         validated = _validate_breaks(breaks, total)
         if len(validated) >= MIN_CHAPTER_BREAKS:
-            return _ensure_start(validated, blocks, "allcaps", is_first_content)
+            return _ensure_start(validated, blocks, "allcaps", is_first_content), "allcaps"
 
     # Strategy 2: Heading tags
     breaks = _detect_heading_breaks(blocks)
     if len(breaks) >= MIN_CHAPTER_BREAKS:
         validated = _validate_breaks(breaks, total)
         if len(validated) >= MIN_CHAPTER_BREAKS:
-            return _ensure_start(validated, blocks, "headings", is_first_content)
+            return _ensure_start(validated, blocks, "headings", is_first_content), "headings"
 
     # Strategy 3: Horizontal rules (only if sparse)
     breaks = _detect_hr_breaks(blocks)
     if MIN_CHAPTER_BREAKS <= len(breaks) <= 40:
         validated = _validate_breaks(breaks, total)
         if len(validated) >= MIN_CHAPTER_BREAKS:
-            return _ensure_start(validated, blocks, "hr", is_first_content)
+            return _ensure_start(validated, blocks, "hr", is_first_content), "hr"
 
     return None
 
