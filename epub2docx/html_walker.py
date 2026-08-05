@@ -88,16 +88,10 @@ def _is_chapter_number(elem):
 
 def _has_only_image(elem):
     """Check if a paragraph contains only an image (and maybe anchors)."""
-    has_img = False
-    for child in elem.iter():
-        tag = _tag(child)
-        if tag == "img":
-            has_img = True
-        elif tag in ("a", "span", "div", "p"):
-            continue
-        elif child.text and child.text.strip():
-            return False
-    return has_img
+    has_img = any(_tag(child) == "img" for child in elem.iter())
+    if not has_img:
+        return False
+    return not "".join(elem.itertext()).strip()
 
 
 def _collect_unknown_classes(elem):
