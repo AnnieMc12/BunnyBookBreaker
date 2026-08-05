@@ -11,9 +11,10 @@ from lxml import etree
 from epub2docx.epub_parser import parse_epub, SpineItem
 from epub2docx.sanitizers import sanitize_html
 from epub2docx.html_walker import walk_body
-from epub2docx.docx_writer import write_docx
+from epub2docx.docx_writer import write_docx, append_to_docx
 from epub2docx.title_resolver import resolve_title
 from epub2docx.notes_writer import NotesWriter
+from epub2docx.chapter_splitter import should_split, detect_chapters, split_body, extract_orphaned_content
 from epub2docx.constants import ILLEGAL_FILENAME_CHARS, MAX_FILENAME_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ OUTPUT_CLASSIFICATIONS = {
 # Classifications to skip (no output file)
 SKIP_CLASSIFICATIONS = {
     "title_page", "toc", "image_only", "part_divider", "copyright",
-    "table_of_contents", "contents",
+    "table_of_contents", "contents", "half_title",
 }
 
 # Human-readable labels for front-matter classifications
@@ -105,6 +106,7 @@ def convert_single_epub(
 
     file_counter = 0
     chapter_counter = 0
+    last_chapter_path = None  # Track last written chapter for orphan appending
 
     for item in parsed.spine_items:
         if cancelled():
@@ -144,75 +146,160 @@ def convert_single_epub(
         # Sanitize
         sanitize_html(body)
 
-        # Walk HTML and extract document operations
-        ops, unknown_classes = walk_body(body)
+        # Check if this spine item contains multiple chapters that
+        # need splitting (common in poorly-structured EPUBs where
+        # the entire book is packed into one or two HTML files).
+        if classification == "chapter" and should_split(body):
+            is_first_content = (chapter_counter == 0)
+            break_indices = detect_chapters(body, is_first_content=is_first_content)
+        else:
+            break_indices = None
 
-        if unknown_classes:
+        if break_indices is not None:
+            # This spine item contains multiple chapters — split and
+            # process each one individually.
+
+            # First, check for orphaned content before the first break.
+            # This happens when the EPUB splits mid-chapter across HTML
+            # files — the tail of the previous chapter ends up here.
+            orphan = extract_orphaned_content(body, break_indices)
+            if orphan is not None and last_chapter_path is not None:
+                orphan_ops, _ = walk_body(orphan.elements)
+                if orphan_ops:
+                    try:
+                        append_to_docx(orphan_ops, last_chapter_path)
+                        log(f"  Appended {orphan.paragraph_count} orphaned "
+                            f"paragraphs to previous chapter")
+                        notes.add_issue(
+                            f"{item.item_id}: {orphan.paragraph_count} paragraphs "
+                            f"before first chapter marker appended to previous chapter "
+                            f"(EPUB split mid-chapter across HTML files)."
+                        )
+                    except Exception as e:
+                        notes.add_issue(
+                            f"Failed to append orphaned content to "
+                            f"{last_chapter_path}: {e}"
+                        )
+
+            sub_chapters = split_body(body, break_indices)
+            log(f"  Split {item.item_id} into {len(sub_chapters)} chapters"
+                f" (detected via internal markers)")
             notes.add_issue(
-                f"{item.item_id}: Unknown CSS classes: {unknown_classes}. "
-                f"Treated as body text."
+                f"{item.item_id}: Detected {len(sub_chapters)} internal "
+                f"chapters via textual heuristics. Split into separate files."
             )
 
-        # Skip if no content was extracted
-        if not ops:
-            notes.add_skipped(
-                f"{item.item_id}: No text content extracted "
-                f"(classification={classification})"
-            )
-            continue
+            for sub_ch in sub_chapters:
+                if cancelled():
+                    log("Cancelled.")
+                    return False
 
-        # Determine title and filename
-        if classification == "chapter":
-            chapter_counter += 1
-            chapter_num = item.chapter_number or chapter_counter
+                ops, unknown_classes = walk_body(sub_ch.elements)
 
-            # Resolve the real chapter title
-            title_text, method = resolve_title(
-                spine_index=chapter_num,
-                ncx_label=item.ncx_label,
-                body_element=body,
-                epub_images=parsed.images,
-                ocr_enabled=ocr_enabled,
-            )
+                if unknown_classes:
+                    notes.add_issue(
+                        f"{item.item_id} (sub-chapter): Unknown CSS classes: "
+                        f"{unknown_classes}. Treated as body text."
+                    )
 
-            if method == "ocr":
-                notes.add_issue(
-                    f"Chapter {chapter_num}: Title '{title_text}' resolved via OCR."
-                )
-            elif method == "fallback":
-                notes.add_issue(
-                    f"Chapter {chapter_num}: Could not determine subtitle. "
-                    f"Using generic title. Image-based title may exist."
-                )
+                if not ops:
+                    continue
 
-            # Build the display title and filename
-            if title_text.lower().startswith("chapter"):
-                display_title = title_text
-                file_label = title_text
-            else:
+                chapter_counter += 1
+                chapter_num = chapter_counter
+
+                # Use the sub-chapter's detected title, or fall back
+                if sub_ch.title:
+                    title_text = sub_ch.title
+                else:
+                    title_text = f"Chapter {chapter_num}"
+
                 display_title = f"Chapter {chapter_num}: {title_text}"
                 file_label = f"Chapter {chapter_num} - {title_text}"
+                filename = f"{file_counter:02d} - {sanitize_filename(file_label)}.docx"
 
-            filename = f"{file_counter:02d} - {sanitize_filename(file_label)}.docx"
+                output_path = os.path.join(output_dir, filename)
+                try:
+                    write_docx(ops, display_title, output_path)
+                    notes.add_file(filename)
+                    log(f"  Created: {filename}")
+                    file_counter += 1
+                    last_chapter_path = output_path
+                except Exception as e:
+                    notes.add_issue(f"Failed to write {filename}: {e}")
+                    log(f"  ERROR writing {filename}: {e}")
         else:
-            # Front/back matter - prefer NCX label, then classification label
-            if item.ncx_label and item.ncx_label.strip():
-                label = item.ncx_label.strip().title()
-            else:
-                label = CLASSIFICATION_LABELS.get(classification, classification.replace("_", " ").title())
-            display_title = label
-            filename = f"{file_counter:02d} - {sanitize_filename(label)}.docx"
+            # Normal path: one spine item = one output file.
+            ops, unknown_classes = walk_body(body)
 
-        # Write the DOCX
-        output_path = os.path.join(output_dir, filename)
-        try:
-            write_docx(ops, display_title, output_path)
-            notes.add_file(filename)
-            log(f"  Created: {filename}")
-            file_counter += 1
-        except Exception as e:
-            notes.add_issue(f"Failed to write {filename}: {e}")
-            log(f"  ERROR writing {filename}: {e}")
+            if unknown_classes:
+                notes.add_issue(
+                    f"{item.item_id}: Unknown CSS classes: {unknown_classes}. "
+                    f"Treated as body text."
+                )
+
+            # Skip if no content was extracted
+            if not ops:
+                notes.add_skipped(
+                    f"{item.item_id}: No text content extracted "
+                    f"(classification={classification})"
+                )
+                continue
+
+            # Determine title and filename
+            if classification == "chapter":
+                chapter_counter += 1
+                chapter_num = item.chapter_number or chapter_counter
+
+                # Resolve the real chapter title
+                title_text, method = resolve_title(
+                    spine_index=chapter_num,
+                    ncx_label=item.ncx_label,
+                    body_element=body,
+                    epub_images=parsed.images,
+                    ocr_enabled=ocr_enabled,
+                )
+
+                if method == "ocr":
+                    notes.add_issue(
+                        f"Chapter {chapter_num}: Title '{title_text}' resolved via OCR."
+                    )
+                elif method == "fallback":
+                    notes.add_issue(
+                        f"Chapter {chapter_num}: Could not determine subtitle. "
+                        f"Using generic title. Image-based title may exist."
+                    )
+
+                # Build the display title and filename
+                if title_text.lower().startswith("chapter"):
+                    display_title = title_text
+                    file_label = title_text
+                else:
+                    display_title = f"Chapter {chapter_num}: {title_text}"
+                    file_label = f"Chapter {chapter_num} - {title_text}"
+
+                filename = f"{file_counter:02d} - {sanitize_filename(file_label)}.docx"
+            else:
+                # Front/back matter - prefer NCX label, then classification label
+                if item.ncx_label and item.ncx_label.strip():
+                    label = item.ncx_label.strip().title()
+                else:
+                    label = CLASSIFICATION_LABELS.get(classification, classification.replace("_", " ").title())
+                display_title = label
+                filename = f"{file_counter:02d} - {sanitize_filename(label)}.docx"
+
+            # Write the DOCX
+            output_path = os.path.join(output_dir, filename)
+            try:
+                write_docx(ops, display_title, output_path)
+                notes.add_file(filename)
+                log(f"  Created: {filename}")
+                file_counter += 1
+                if classification == "chapter":
+                    last_chapter_path = output_path
+            except Exception as e:
+                notes.add_issue(f"Failed to write {filename}: {e}")
+                log(f"  ERROR writing {filename}: {e}")
 
     # Write conversion notes
     notes_path = os.path.join(output_dir, "CONVERSION NOTES.txt")

@@ -162,6 +162,13 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
     if len(text_content.strip()) < 20:
         return "image_only"
 
+    # If the text content is very short, it's likely a half-title page,
+    # series page, or similar front matter — not a real chapter.
+    # Real chapters have substantial prose; half-titles just have the
+    # book title, series name, and/or author.
+    if len(text_content.strip()) < 200:
+        return "half_title"
+
     # Default: treat as a chapter (better to include than skip)
     return "chapter"
 
