@@ -60,35 +60,49 @@ CSS_CLASS_ROLES = {
     "cover1": "ignore_wrapper",
 }
 
-# Front-matter keywords for spine item classification (case-insensitive)
-FRONT_MATTER_KEYWORDS = {
-    "dedication", "ded",
-    "epigraph", "ep",
-    "prologue",
-    "introduction", "intro",
-    "foreword",
-    "preface",
-    "acknowledgments", "acknowledgements",
-    "about the author",
-    "copyright",
-    "title page",
-    "table of contents", "toc", "contents",
-    "also by",
-}
+# Front-matter keywords for spine item classification (case-insensitive).
+# Ordered lists of (keyword, classification, allow_suffix) — ordered so
+# matching is deterministic (sets would make ties depend on hash order),
+# longest first so the most specific keyword wins. A keyword matches only
+# when the whole normalized label is the keyword (plus generic filler like
+# "page"), except allow_suffix entries which match as a label prefix
+# ("Also by Jane Doe"). Substring matching is forbidden here: it eats real
+# chapters ("Contents of the Vault", "A Deadly Preface").
+FRONT_MATTER_KEYWORDS = [
+    ("table of contents", "toc", False),
+    ("about the author", "about_the_author", True),
+    ("acknowledgements", "acknowledgments", False),
+    ("acknowledgments", "acknowledgments", False),
+    ("introduction", "introduction", False),
+    ("title page", "title_page", False),
+    ("dedication", "dedication", False),
+    ("copyright", "copyright", False),
+    ("epigraph", "epigraph", False),
+    ("prologue", "prologue", False),
+    ("foreword", "foreword", False),
+    ("contents", "toc", False),
+    ("preface", "preface", False),
+    ("also by", "also_by", True),
+    ("intro", "introduction", False),
+    ("toc", "toc", False),
+]
 
-# Back-matter keywords
-BACK_MATTER_KEYWORDS = {
-    "appendix",
-    "glossary",
-    "index",
-    "bibliography",
-    "notes",
-    "afterword",
-    "epilogue",
-    "about the author",
-    "also by",
-    "copyright",
-}
+# Back-matter keywords, same shape; all map to the back_matter classification
+BACK_MATTER_KEYWORDS = [
+    ("about the author", "back_matter", True),
+    ("bibliography", "back_matter", False),
+    ("appendix", "back_matter", False),
+    ("afterword", "back_matter", False),
+    ("epilogue", "back_matter", False),
+    ("glossary", "back_matter", False),
+    ("also by", "back_matter", True),
+    ("index", "back_matter", False),
+    ("notes", "back_matter", False),
+]
+
+# Label words that may trail an exact keyword match without changing it
+# ("Copyright Page", "Contents Page")
+LABEL_FILLER_WORDS = {"page", "pages"}
 
 # Spine ID patterns for classification
 SPINE_ID_PATTERNS = [

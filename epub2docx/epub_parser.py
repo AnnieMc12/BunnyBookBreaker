@@ -15,6 +15,7 @@ from lxml import etree
 from epub2docx.constants import (
     FRONT_MATTER_KEYWORDS,
     BACK_MATTER_KEYWORDS,
+    LABEL_FILLER_WORDS,
     SPINE_ID_PATTERNS,
 )
 
@@ -141,13 +142,10 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
     # Check NCX label against front-matter keywords
     if ncx_label:
         label_lower = ncx_label.strip().lower()
-        for keyword in FRONT_MATTER_KEYWORDS:
-            if keyword in label_lower:
-                return keyword.replace(" ", "_")
-
-        for keyword in BACK_MATTER_KEYWORDS:
-            if keyword in label_lower:
-                return "back_matter"
+        for keywords in (FRONT_MATTER_KEYWORDS, BACK_MATTER_KEYWORDS):
+            classification = _match_label_keyword(label_lower, keywords)
+            if classification:
+                return classification
 
         # Check for part dividers
         if re.match(r"^part\s+", label_lower, re.I):
@@ -171,6 +169,34 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
 
     # Default: treat as a chapter (better to include than skip)
     return "chapter"
+
+
+def _normalize_label(label: str) -> str:
+    """Lowercase a label and strip punctuation for keyword matching."""
+    return " ".join(re.findall(r"[a-z0-9']+", label.lower()))
+
+
+def _match_label_keyword(label: str, keywords) -> Optional[str]:
+    """Match a label against (keyword, classification, allow_suffix) rules.
+
+    A keyword matches only when it accounts for the whole label: either the
+    normalized label equals the keyword, any extra trailing words are generic
+    filler ("Copyright Page"), or the rule allows an arbitrary suffix
+    ("Also by Jane Doe"). A keyword merely appearing inside a longer title
+    ("Contents of the Vault", "Notes from Underground") is not a match —
+    those are real chapters.
+    """
+    normalized = _normalize_label(label)
+    if not normalized:
+        return None
+    for keyword, classification, allow_suffix in keywords:
+        if normalized == keyword:
+            return classification
+        if normalized.startswith(keyword + " "):
+            remainder = normalized[len(keyword):].split()
+            if allow_suffix or all(w in LABEL_FILLER_WORDS for w in remainder):
+                return classification
+    return None
 
 
 def _extract_text_from_html(content: bytes) -> str:
