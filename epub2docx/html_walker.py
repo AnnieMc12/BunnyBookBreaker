@@ -42,11 +42,6 @@ class AddSceneBreak(DocOp):
     pass
 
 
-@dataclass
-class AddLineBreak(DocOp):
-    pass
-
-
 # --- Walker ---
 
 def _tag(elem):
@@ -104,65 +99,143 @@ def _collect_unknown_classes(elem):
     return unknown
 
 
-def walk_body(body) -> tuple[List[DocOp], List[str]]:
-    """Walk an HTML <body> element and return (operations, unknown_classes).
+# Tags whose subtree is never document content
+_IGNORED_TAGS = {"head", "script", "style", "title", "meta", "link", "nav",
+                 "hr", "br", "img"}
+
+# Containers we recurse into looking for block content
+_CONTAINER_TAGS = {"body", "html", "div", "section", "article", "aside",
+                   "main", "header", "footer", "figure", "center"}
+
+# Inline tags: at block position, a leaf holding one paragraph's content
+_INLINE_TAGS = {"span", "a", "em", "i", "b", "strong", "small", "u",
+                "sup", "sub", "code"}
+
+_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+# Direct children that make an element a container rather than a leaf
+_BLOCK_TAGS = _HEADING_TAGS | _CONTAINER_TAGS | {
+    "p", "ul", "ol", "li", "blockquote", "table", "pre", "dl",
+}
+
+
+def _has_block_children(elem) -> bool:
+    return any(
+        isinstance(c.tag, str) and _tag(c) in _BLOCK_TAGS for c in elem
+    )
+
+
+def walk_body(body) -> tuple[List[DocOp], List[str], List[str]]:
+    """Walk an HTML <body> element and emit document operations.
 
     Args:
         body: An lxml Element for the <body> tag (already sanitized).
 
     Returns:
-        A tuple of (list of DocOp objects, list of unknown CSS class names).
+        A tuple of (DocOp list, unknown CSS class names, unhandled block
+        tags that contained text — content the caller should surface in
+        the conversion notes rather than lose silently).
     """
     ops: List[DocOp] = []
     unknown_classes: List[str] = []
+    unhandled_tags: set = set()
 
-    for elem in body.iter():
-        tag = _tag(elem)
+    for child in body:
+        _walk_block(child, ops, unknown_classes, unhandled_tags)
 
-        # We only care about block-level elements
-        if tag not in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
-            continue
+    return ops, sorted(set(unknown_classes)), sorted(unhandled_tags)
 
-        # Track unknown classes
+
+def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None):
+    """Dispatch one block-level element, recursing into containers."""
+    if not isinstance(elem.tag, str):  # comments, processing instructions
+        return
+    tag = _tag(elem)
+
+    if tag in _IGNORED_TAGS:
+        return
+
+    if tag in _HEADING_TAGS:
         unknown_classes.extend(_collect_unknown_classes(elem))
+        text = _extract_full_text(elem).strip()
+        if text:
+            ops.append(AddHeading(text=text, level=int(tag[1])))
+        return
 
-        # Handle headings
-        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-            level = int(tag[1])
-            text = _extract_full_text(elem).strip()
-            if text:
-                ops.append(AddHeading(text=text, level=level))
-            continue
+    if tag == "p" or tag in _INLINE_TAGS:
+        unknown_classes.extend(_collect_unknown_classes(elem))
+        _emit_paragraph(elem, ops, style)
+        return
 
-        # Handle <p> elements
-        role = _get_role(elem)
+    if tag in ("ul", "ol"):
+        for child in elem:
+            _walk_block(child, ops, unknown_classes, unhandled_tags,
+                        style="list_item")
+        return
 
-        # Scene break
-        if _is_scene_break(elem):
-            ops.append(AddSceneBreak())
-            continue
+    if tag == "li":
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags,
+                    style or "list_item")
+        return
 
-        # Chapter number image - skip (titles handled by title_resolver)
-        if _is_chapter_number(elem) or (_has_only_image(elem) and role is None):
-            continue
+    if tag == "blockquote":
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags,
+                    style or "block_quote")
+        return
 
-        # Extract formatted runs
-        runs = _extract_runs(elem)
+    if tag in ("table", "thead", "tbody", "tfoot", "tr", "dl"):
+        # Flatten tabular structure: each cell/definition becomes a
+        # paragraph. Structure is lost but content is not.
+        for child in elem:
+            _walk_block(child, ops, unknown_classes, unhandled_tags, style)
+        return
 
-        # Skip empty paragraphs
-        full_text = "".join(r.text for r in runs).strip()
-        if not full_text:
-            continue
+    if tag in ("td", "th", "caption", "dt", "dd", "pre", "figcaption"):
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style)
+        return
 
-        # Determine paragraph style
-        style = role if role else "body_text"
+    if tag in _CONTAINER_TAGS:
+        unknown_classes.extend(_collect_unknown_classes(elem))
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style)
+        return
 
-        ops.append(StartParagraph(style=style))
-        ops.extend(runs)
+    # Anything else is not handled; report it if it holds text so the
+    # gap surfaces instead of vanishing.
+    if "".join(elem.itertext()).strip():
+        unhandled_tags.add(tag)
 
-    # Deduplicate unknown classes
-    unknown_classes = sorted(set(unknown_classes))
-    return ops, unknown_classes
+
+def _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style):
+    """Emit an element that may be a paragraph leaf or hold nested blocks."""
+    if _has_block_children(elem):
+        # Direct text before the first block child still needs a home
+        if elem.text and elem.text.strip():
+            ops.append(StartParagraph(style=style or "body_text"))
+            ops.append(AddRun(text=elem.text))
+        for child in elem:
+            _walk_block(child, ops, unknown_classes, unhandled_tags, style)
+    else:
+        _emit_paragraph(elem, ops, style)
+
+
+def _emit_paragraph(elem, ops, style=None):
+    """Emit a leaf element as a single styled paragraph, if it has content."""
+    role = _get_role(elem)
+
+    if _is_scene_break(elem):
+        ops.append(AddSceneBreak())
+        return
+
+    # Chapter number image - skip (titles handled by title_resolver)
+    if _is_chapter_number(elem) or (_has_only_image(elem) and role is None):
+        return
+
+    runs = _extract_runs(elem)
+    if not "".join(r.text for r in runs).strip():
+        return
+
+    ops.append(StartParagraph(style=style or role or "body_text"))
+    ops.extend(runs)
 
 
 def _extract_full_text(elem) -> str:

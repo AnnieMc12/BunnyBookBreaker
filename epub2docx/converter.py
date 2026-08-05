@@ -171,7 +171,7 @@ def convert_single_epub(
             # files — the tail of the previous chapter ends up here.
             orphan = extract_orphaned_content(body, break_indices)
             if orphan is not None and last_chapter_path is not None:
-                orphan_ops, _ = walk_body(orphan.elements)
+                orphan_ops, _, _ = walk_body(orphan.elements)
                 if orphan_ops:
                     try:
                         append_to_docx(orphan_ops, last_chapter_path)
@@ -202,12 +202,18 @@ def convert_single_epub(
                     log("Cancelled.")
                     return False
 
-                ops, unknown_classes = walk_body(sub_ch.elements)
+                ops, unknown_classes, unhandled_tags = walk_body(sub_ch.elements)
 
                 if unknown_classes:
                     notes.add_issue(
                         f"{item.item_id} (sub-chapter): Unknown CSS classes: "
                         f"{unknown_classes}. Treated as body text."
+                    )
+                if unhandled_tags:
+                    notes.add_issue(
+                        f"{item.item_id} (sub-chapter): Unhandled HTML tags "
+                        f"with text content: {unhandled_tags}. That content "
+                        f"was NOT converted."
                     )
 
                 if not ops:
@@ -239,12 +245,17 @@ def convert_single_epub(
                     hard_failures += 1
         else:
             # Normal path: one spine item = one output file.
-            ops, unknown_classes = walk_body(body)
+            ops, unknown_classes, unhandled_tags = walk_body(body)
 
             if unknown_classes:
                 notes.add_issue(
                     f"{item.item_id}: Unknown CSS classes: {unknown_classes}. "
                     f"Treated as body text."
+                )
+            if unhandled_tags:
+                notes.add_issue(
+                    f"{item.item_id}: Unhandled HTML tags with text content: "
+                    f"{unhandled_tags}. That content was NOT converted."
                 )
 
             # Skip if no content was extracted

@@ -5,7 +5,7 @@ from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from epub2docx.html_walker import (
-    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak, AddLineBreak,
+    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak,
 )
 from typing import List
 
@@ -23,53 +23,13 @@ def write_docx(ops: List[DocOp], title: str, output_path: str):
     # Set default font
     style = doc.styles["Normal"]
     style.font.name = "Times New Roman"
-    style.font.size = Pt(11)
+    style.font.size = Pt(12)
 
     # Add document title
     heading = doc.add_heading(title, level=1)
     heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    current_para = None
-
-    for op in ops:
-        if isinstance(op, AddHeading):
-            p = doc.add_heading(op.text, level=op.level)
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            current_para = None
-
-        elif isinstance(op, AddSceneBreak):
-            p = doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run("* * *")
-            run.font.size = Pt(12)
-            p.paragraph_format.space_before = Pt(12)
-            p.paragraph_format.space_after = Pt(12)
-            current_para = None
-
-        elif isinstance(op, StartParagraph):
-            current_para = doc.add_paragraph()
-            _apply_paragraph_style(current_para, op.style)
-
-        elif isinstance(op, AddRun):
-            if current_para is None:
-                # Orphan run - create a default paragraph
-                current_para = doc.add_paragraph()
-                _apply_paragraph_style(current_para, "body_text")
-
-            if op.text == "\n":
-                current_para.add_run("\n")
-            elif op.text:
-                run = current_para.add_run(op.text)
-                run.font.size = Pt(11)
-                if op.italic:
-                    run.font.italic = True
-                if op.bold:
-                    run.font.bold = True
-
-        elif isinstance(op, AddLineBreak):
-            if current_para is not None:
-                current_para.add_run("\n")
-
+    _write_ops(doc, ops)
     doc.save(output_path)
 
 
@@ -85,9 +45,12 @@ def append_to_docx(ops: List[DocOp], output_path: str):
         output_path: Path to the existing .docx file.
     """
     doc = Document(output_path)
+    _write_ops(doc, ops)
+    doc.save(output_path)
 
-    # Add a scene break to visually separate the continuation
-    # (it was one chapter in print, this just marks the join point)
+
+def _write_ops(doc, ops: List[DocOp]):
+    """Apply a list of DocOp operations to an open Document."""
     current_para = None
 
     for op in ops:
@@ -99,36 +62,43 @@ def append_to_docx(ops: List[DocOp], output_path: str):
         elif isinstance(op, AddSceneBreak):
             p = doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run("* * *")
-            run.font.size = Pt(12)
+            p.add_run("* * *")
             p.paragraph_format.space_before = Pt(12)
             p.paragraph_format.space_after = Pt(12)
             current_para = None
 
         elif isinstance(op, StartParagraph):
-            current_para = doc.add_paragraph()
-            _apply_paragraph_style(current_para, op.style)
+            current_para = _new_paragraph(doc, op.style)
 
         elif isinstance(op, AddRun):
             if current_para is None:
-                current_para = doc.add_paragraph()
-                _apply_paragraph_style(current_para, "body_text")
+                # Orphan run - create a default paragraph
+                current_para = _new_paragraph(doc, "body_text")
 
             if op.text == "\n":
                 current_para.add_run("\n")
             elif op.text:
                 run = current_para.add_run(op.text)
-                run.font.size = Pt(11)
                 if op.italic:
                     run.font.italic = True
                 if op.bold:
                     run.font.bold = True
 
-        elif isinstance(op, AddLineBreak):
-            if current_para is not None:
-                current_para.add_run("\n")
 
-    doc.save(output_path)
+def _new_paragraph(doc, style: str):
+    """Create a paragraph with the given semantic style applied."""
+    if style == "list_item":
+        try:
+            para = doc.add_paragraph(style="List Bullet")
+        except KeyError:
+            para = doc.add_paragraph()
+            para.paragraph_format.left_indent = Inches(0.25)
+        para.paragraph_format.space_after = Pt(2)
+        return para
+
+    para = doc.add_paragraph()
+    _apply_paragraph_style(para, style)
+    return para
 
 
 def _apply_paragraph_style(para, style: str):

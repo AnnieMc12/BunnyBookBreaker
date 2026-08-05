@@ -268,11 +268,51 @@ def _ensure_start(
     return breaks
 
 
+def _find_split_root(body):
+    """Descend through sole-child wrapper containers to the split level.
+
+    Many EPUBs wrap the whole body content in a single <div>; splitting
+    the body's direct children would then put everything in one chapter.
+    """
+    node = body
+    while True:
+        children = [c for c in node if isinstance(c.tag, str)]
+        if (
+            len(children) == 1
+            and _tag(children[0]) in ("div", "section", "article", "main")
+            and not (node.text and node.text.strip())
+        ):
+            node = children[0]
+        else:
+            return node
+
+
+def _extract_title(chapter_blocks: list) -> Optional[str]:
+    """Try to extract a chapter title from its first block element."""
+    if not chapter_blocks:
+        return None
+    first = chapter_blocks[0]
+    first_text = _get_text(first)
+
+    if _tag(first) in ("h1", "h2", "h3"):
+        return first_text
+    if first_text:
+        # For ALL-CAPS openings, extract the caps portion as a hint
+        caps_match = re.match(r'^([A-Z][A-Z\s]{2,}?)(?=[a-z])', first_text)
+        if caps_match:
+            return caps_match.group(1).strip().title()
+    return None
+
+
 def split_body(body, break_indices: List[int]) -> List[SubChapter]:
     """Split a body element into sub-chapters at the given break points.
 
-    Creates new synthetic <body> elements for each chapter, copying
-    the relevant elements into each one.
+    Preferred strategy: slice the split root's top-level children between
+    break points, so wrappers, lists, images, and other non-block content
+    around the detected blocks survive the split. That only works when
+    every break falls on a boundary between top-level children; when a
+    break lands mid-child (e.g. all content inside one element), fall
+    back to copying the flat block list.
 
     Args:
         body: The original lxml <body> element.
@@ -283,6 +323,56 @@ def split_body(body, break_indices: List[int]) -> List[SubChapter]:
         wrapped in a new <body> element.
     """
     blocks = _get_block_elements(body)
+    split_root = _find_split_root(body)
+    children = [c for c in split_root if isinstance(c.tag, str)]
+
+    # Map every descendant of each top-level child back to that child
+    ancestor_index = {}
+    for ci, child in enumerate(children):
+        for desc in child.iter():
+            ancestor_index[id(desc)] = ci
+
+    def anc(block_idx):
+        return ancestor_index.get(id(blocks[block_idx]))
+
+    # Structure-preserving slicing is only safe when every break starts a
+    # new top-level child; otherwise adjacent chapters would share content.
+    aligned = all(anc(b) is not None for b in break_indices) and all(
+        anc(b) != anc(b - 1) for b in break_indices if b > 0
+    )
+    if not aligned:
+        return _split_flat(body, blocks, break_indices)
+
+    ns = body.nsmap.get(None, "http://www.w3.org/1999/xhtml")
+    sub_chapters = []
+
+    for ch_idx, start in enumerate(break_indices):
+        is_last = ch_idx + 1 >= len(break_indices)
+        end = len(blocks) if is_last else break_indices[ch_idx + 1]
+
+        # Child range: from this chapter's first block's ancestor up to
+        # (not including) the next chapter's. The first chapter reaches
+        # back to child 0 and the last forward to the end, so leading and
+        # trailing non-block content is kept.
+        child_start = 0 if start == 0 else anc(start)
+        child_end = len(children) if is_last else anc(break_indices[ch_idx + 1])
+
+        new_body = etree.Element(f"{{{ns}}}body" if ns else "body")
+        for child in children[child_start:child_end]:
+            new_body.append(deepcopy(child))
+
+        chapter_blocks = blocks[start:end]
+        sub_chapters.append(SubChapter(
+            title=_extract_title(chapter_blocks),
+            elements=new_body,
+            paragraph_count=sum(1 for b in chapter_blocks if _tag(b) == "p"),
+        ))
+
+    return sub_chapters
+
+
+def _split_flat(body, blocks: list, break_indices: List[int]) -> List[SubChapter]:
+    """Fallback split: copy the flat block list between break points."""
     ns = body.nsmap.get(None, "http://www.w3.org/1999/xhtml")
     sub_chapters = []
 
@@ -290,34 +380,14 @@ def split_body(body, break_indices: List[int]) -> List[SubChapter]:
         end = break_indices[ch_idx + 1] if ch_idx + 1 < len(break_indices) else len(blocks)
         chapter_blocks = blocks[start:end]
 
-        # Create a synthetic body element
         new_body = etree.Element(f"{{{ns}}}body" if ns else "body")
-        p_count = 0
-
         for elem in chapter_blocks:
             new_body.append(deepcopy(elem))
-            if _tag(elem) == "p":
-                p_count += 1
-
-        # Try to extract a title from the first element
-        title = None
-        if chapter_blocks:
-            first = chapter_blocks[0]
-            first_tag = _tag(first)
-            first_text = _get_text(first)
-
-            if first_tag in ("h1", "h2", "h3"):
-                title = first_text
-            elif first_text:
-                # For ALL-CAPS openings, extract the caps portion as a hint
-                caps_match = re.match(r'^([A-Z][A-Z\s]{2,}?)(?=[a-z])', first_text)
-                if caps_match:
-                    title = caps_match.group(1).strip().title()
 
         sub_chapters.append(SubChapter(
-            title=title,
+            title=_extract_title(chapter_blocks),
             elements=new_body,
-            paragraph_count=p_count,
+            paragraph_count=sum(1 for b in chapter_blocks if _tag(b) == "p"),
         ))
 
     return sub_chapters
