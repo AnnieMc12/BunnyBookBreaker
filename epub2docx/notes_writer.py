@@ -25,7 +25,7 @@ class NotesWriter:
 
     def write(self, output_path: str):
         with open(output_path, "w", encoding="utf-8") as f:
-            f.write("EPUB to DOCX Conversion Notes\n")
+            f.write("Bunny Book Breaker — Conversion Notes\n")
             f.write(f"Source: {self.book_title}\n")
             if self.author:
                 f.write(f"Author: {self.author}\n")

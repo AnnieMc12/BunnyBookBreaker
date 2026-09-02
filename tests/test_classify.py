@@ -55,11 +55,66 @@ class TestRealMatterStillClassified(unittest.TestCase):
             )
 
     def test_back_matter_labels(self):
-        for label in ["Epilogue", "Afterword", "Appendix", "Glossary",
-                      "Index", "Bibliography", "Notes"]:
+        for label in ["Afterword", "Appendix", "Glossary",
+                      "Index", "Bibliography", "Notes",
+                      "APPENDIX I: THE KINGS AND THEIR COURTS",
+                      "Excerpt from A Dance with Dragons"]:
             self.assertEqual(
                 _classify_item("x9", label, PROSE_BODY), "back_matter", label
             )
+
+    def test_epilogue_is_its_own_class(self):
+        self.assertEqual(_classify_item("x9", "Epilogue", PROSE_BODY), "epilogue")
+        self.assertEqual(_classify_item("b03-epl", None, PROSE_BODY), "epilogue")
+
+    def test_praise_and_ad_cards_are_skippable(self):
+        self.assertEqual(
+            _classify_item("x9", "PRAISE FOR GEORGE R. R. MARTIN", PROSE_BODY), "praise"
+        )
+        self.assertEqual(
+            _classify_item("x9", "Other Books by This Author", PROSE_BODY), "also_by"
+        )
+        self.assertEqual(_classify_item("adc", None, PROSE_BODY), "also_by")
+
+
+class TestPublisherPrefixedSpineIds(unittest.TestCase):
+    """Random House IDs carry a book prefix: b02-app, b01-c01, b04-ata."""
+
+    def test_prefix_is_ignored(self):
+        cases = {
+            "b02-app": "back_matter",
+            "b03-app2": "back_matter",
+            "b02-bm": "back_matter",
+            "b01-prl": "prologue",
+            "b01-c01": "chapter",
+            "b04-ata": "about_the_author",
+            "b04-qts": "also_by",
+            "b01-cvi": "cover",
+        }
+        for item_id, expected in cases.items():
+            self.assertEqual(
+                _classify_item(item_id, None, PROSE_BODY), expected, item_id
+            )
+
+
+class TestAuthorNotes(unittest.TestCase):
+    """Author's notes win over a chapter-shaped ID (c46) and go in a note file."""
+
+    def test_note_labels(self):
+        for item_id, label in [
+            ("b03-fm1", "A NOTE ON CHRONOLOGY"),
+            ("col1", "A Cavil on Chronology"),
+            ("b04-c46", "MEANWHILE, BACK ON THE WALL . . ."),
+            ("c12", "Author's Note"),
+        ]:
+            self.assertEqual(
+                _classify_item(item_id, label, PROSE_BODY), "author_note", label
+            )
+
+    def test_note_like_chapter_titles_survive(self):
+        self.assertEqual(
+            _classify_item("c12", "A Note Left on the Table", PROSE_BODY), "chapter"
+        )
 
 
 class TestDeterminism(unittest.TestCase):

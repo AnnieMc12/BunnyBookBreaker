@@ -15,8 +15,10 @@ from lxml import etree
 from epub2docx.constants import (
     FRONT_MATTER_KEYWORDS,
     BACK_MATTER_KEYWORDS,
+    AUTHOR_NOTE_KEYWORDS,
     LABEL_FILLER_WORDS,
     SPINE_ID_PATTERNS,
+    SPINE_ID_PREFIX,
 )
 
 
@@ -102,7 +104,13 @@ def _get_metadata(book, key: str) -> Optional[str]:
 
 
 def _build_ncx_labels(book) -> Dict[str, str]:
-    """Build a mapping of href -> NCX/TOC label."""
+    """Build a mapping of href -> NCX/TOC label.
+
+    The first TOC entry that points at a file wins. Nested entries usually
+    point at anchors inside the same file ("Appendix" -> app.htm, then
+    "House Stark" -> app.htm#rh2 …); letting those overwrite the parent
+    turned every appendix into a chapter named after its last subsection.
+    """
     labels = {}
 
     def _walk_toc(toc_items):
@@ -112,12 +120,12 @@ def _build_ncx_labels(book) -> Dict[str, str]:
                 # Section itself
                 href = section.href.split("#")[0] if section.href else ""
                 if href and section.title:
-                    labels[href] = section.title
+                    labels.setdefault(href, section.title)
                 _walk_toc(children)
             else:
                 href = item.href.split("#")[0] if item.href else ""
                 if href and item.title:
-                    labels[href] = item.title
+                    labels.setdefault(href, item.title)
 
     _walk_toc(book.toc)
     return labels
@@ -126,9 +134,21 @@ def _build_ncx_labels(book) -> Dict[str, str]:
 def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> str:
     """Classify a spine item based on its ID, NCX label, and content."""
 
-    # Check spine ID against known patterns
+    # Author's notes first: publishers sometimes give "A Note on Chronology"
+    # or the "Meanwhile, back on the Wall…" afterword an ordinary chapter
+    # ID (c46), so the label has to be consulted before the ID patterns.
+    if ncx_label:
+        classification = _match_label_keyword(
+            ncx_label.strip().lower(), AUTHOR_NOTE_KEYWORDS
+        )
+        if classification:
+            return classification
+
+    # Check spine ID against known patterns, ignoring a multi-book
+    # publisher prefix ("b02-app" -> "app").
+    bare_id = SPINE_ID_PREFIX.sub("", item_id)
     for pattern, classification in SPINE_ID_PATTERNS:
-        if pattern.match(item_id):
+        if pattern.match(bare_id):
             return classification
 
     # Check NCX label against front-matter keywords

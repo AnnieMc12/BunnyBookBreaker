@@ -1,7 +1,7 @@
 """
        /)  /)
       ( ^.^ )    Bunny Book Breaker
-      (")_(")    EPUB to DOCX Converter
+      (")_(")    EPUB to Markdown / DOCX Converter
 
 A cute and adorable batch EPUB converter with a bunny theme!
 """
@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QProgressBar,
     QLineEdit,
@@ -168,7 +169,7 @@ class BunnyBookBreakerWindow(QMainWindow):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header_layout.addWidget(title)
 
-        subtitle = QLabel("EPUB to DOCX Chapter Converter")
+        subtitle = QLabel("EPUB to Markdown / DOCX Chapter Converter")
         subtitle.setFont(QFont("Georgia", 11))
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         subtitle.setProperty("class", "subtitle")
@@ -249,6 +250,22 @@ class BunnyBookBreakerWindow(QMainWindow):
         )
         self._dry_run_cb.setFont(QFont("Georgia", 10))
         opts_layout.addWidget(self._dry_run_cb)
+
+        fmt_row = QHBoxLayout()
+        fmt_label = QLabel("Output format:")
+        fmt_label.setFont(QFont("Georgia", 10))
+        fmt_row.addWidget(fmt_label)
+        self._format_combo = QComboBox()
+        self._format_combo.setFont(QFont("Georgia", 10))
+        for text, value in (
+            ("Markdown (.md)", "md"),
+            ("Word (.docx)", "docx"),
+            ("Both", "both"),
+        ):
+            self._format_combo.addItem(text, value)
+        fmt_row.addWidget(self._format_combo)
+        fmt_row.addStretch()
+        opts_layout.addLayout(fmt_row)
 
         layout.addWidget(opts_frame)
 
@@ -358,6 +375,22 @@ class BunnyBookBreakerWindow(QMainWindow):
             }}
             QLineEdit:focus {{
                 border-color: {COLORS['button_hover']};
+            }}
+
+            QComboBox {{
+                background-color: {COLORS['white']};
+                color: {COLORS['text']};
+                border: 2px solid {COLORS['accent']};
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-family: Georgia;
+                font-size: 10pt;
+                min-width: 140px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {COLORS['white']};
+                color: {COLORS['text']};
+                selection-background-color: {COLORS['frame_bg']};
             }}
 
             QPushButton {{
@@ -534,13 +567,14 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._worker_thread = threading.Thread(
             target=self._run_conversion,
             args=(folder, self._ocr_cb.isChecked(), self._delete_cb.isChecked(),
-                  self._dry_run_cb.isChecked()),
+                  self._dry_run_cb.isChecked(), self._format_combo.currentData()),
             daemon=True,
         )
         self._worker_thread.start()
 
     def _run_conversion(self, folder: str, ocr_enabled: bool,
-                        delete_original: bool, dry_run: bool):
+                        delete_original: bool, dry_run: bool,
+                        output_format: str):
         signals = self._signals
 
         def on_progress(msg):
@@ -559,6 +593,7 @@ class BunnyBookBreakerWindow(QMainWindow):
                 ocr_enabled=ocr_enabled,
                 delete_original=delete_original,
                 dry_run=dry_run,
+                output_format=output_format,
                 on_progress=on_progress,
                 on_book_start=on_book_start,
                 on_book_done=on_book_done,

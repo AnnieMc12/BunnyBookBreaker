@@ -293,4 +293,20 @@ def _extract_runs(elem) -> List[AddRun]:
                 runs.append(AddRun(text=child.tail, italic=node_italic, bold=node_bold))
 
     _walk(elem)
+
+    # Drop-cap normalisation. Publishers wrap a chapter's first letter in
+    # <strong>/<big>/<span> ("<strong>T</strong>hey traveled…"), which would
+    # otherwise come out as a bold "T" glued to "hey". If the opening run is
+    # one formatted letter and the next run continues the same word, strip
+    # the formatting so the word reads as one plain run.
+    if len(runs) >= 2:
+        first, second = runs[0], runs[1]
+        letter = first.text.strip()
+        if (
+            len(letter) == 1 and letter.isalpha()
+            and (first.bold or first.italic)
+            and second.text[:1].isalpha() and second.text[:1].islower()
+        ):
+            runs[0] = AddRun(text=first.text, bold=False, italic=False)
+
     return runs
