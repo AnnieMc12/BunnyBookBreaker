@@ -7,6 +7,8 @@ using textual heuristics and splits the content so the rest of the pipeline
 can process each chapter individually.
 
 Detection strategies (checked in order):
+0. Chapter numbers standing alone on a line ("7", "Seven", "VII",
+   "Chapter 7"), counting upwards.
 1. ALL-CAPS opening words — a common print convention where each chapter's
    first paragraph begins with two or more words in uppercase.
 2. Heading tags (h1-h3) containing chapter-like text.
@@ -40,6 +42,7 @@ class SubChapter:
     title: Optional[str]         # Detected title, if any
     elements: list               # The lxml elements belonging to this chapter
     paragraph_count: int         # Number of <p> elements in this chapter
+    number: Optional[int] = None  # Printed chapter number, if there was one
 
 
 def _tag(elem) -> str:
@@ -50,7 +53,8 @@ def _tag(elem) -> str:
 
 def _get_text(elem) -> str:
     """Get all text content from an element."""
-    return etree.tostring(elem, method="text", encoding="unicode").strip()
+    return etree.tostring(
+        elem, method="text", encoding="unicode", with_tail=False).strip()
 
 
 def _get_block_elements(body) -> list:
@@ -66,6 +70,88 @@ def _get_block_elements(body) -> list:
         if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6", "hr"):
             blocks.append(elem)
     return blocks
+
+
+_UNITS = ("one two three four five six seven eight nine ten eleven twelve "
+          "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60}
+_ROMAN = re.compile(r"^(?=[ivxl])(xl|l?x{0,3})(ix|iv|v?i{0,3})$", re.I)
+_CHAPTER_LINE = re.compile(
+    r"^(?:chapter\s+)([\w-]+(?:\s(?:one|two|three|four|five|six|seven|eight|nine))?)"
+    r"\s*[.:\u2014\u2013-]?\s*(.{0,80})$", re.I | re.S)
+
+# A number can go missing to a bad scan; a leap this big is something else.
+MAX_NUMBER_GAP = 4
+
+
+def _to_number(word: str) -> Optional[int]:
+    """Read "7", "seven", "twenty-one" or "XXI" as a chapter number."""
+    word = " ".join(word.lower().replace("-", " ").split())
+    if word.isdigit():
+        n = int(word)
+        return n if 0 < n <= 200 else None
+    if word in _UNITS:
+        return _UNITS.index(word) + 1
+    tens, _, unit = word.partition(" ")
+    if tens in _TENS and (not unit or unit in _UNITS[:9]):
+        return _TENS[tens] + (_UNITS.index(unit) + 1 if unit else 0)
+    if _ROMAN.match(word):
+        values = {"i": 1, "v": 5, "x": 10, "l": 50}
+        total = 0
+        for a, b in zip(word, word[1:] + " "):
+            total += -values[a] if values.get(b, 0) > values[a] else values[a]
+        return total
+    return None
+
+
+def parse_chapter_marker(text: str) -> Tuple[Optional[int], Optional[str]]:
+    """Read a line that is only a chapter marker as (number, title)."""
+    text = " ".join(text.split())
+    if not text or len(text) > 100:
+        return None, None
+    alone = _to_number(text.strip(" .:-\u2014\u2013*"))
+    if alone:
+        return alone, None
+    m = _CHAPTER_LINE.match(text)
+    if m:
+        number = _to_number(m.group(1))
+        if number:
+            return number, m.group(2).strip() or None
+    return None, None
+
+
+def _detect_numbered_breaks(blocks: list) -> List[int]:
+    """Find chapter numbers that stand alone and count upwards.
+
+    One stray "4." proves nothing, so only the longest run of rising numbers
+    counts, with a chapter's worth of paragraphs between each. That also
+    rules out a contents page, whose numbers sit on top of each other.
+    """
+    marks = []
+    for i, elem in enumerate(blocks):
+        if _tag(elem) == "hr":
+            continue
+        number, _ = parse_chapter_marker(_get_text(elem))
+        if number:
+            marks.append((i, number))
+
+    length = [1] * len(marks)
+    before = [-1] * len(marks)
+    for i, (at, number) in enumerate(marks):
+        for j in range(i):
+            step = number - marks[j][1]
+            if (0 < step <= MAX_NUMBER_GAP
+                    and at - marks[j][0] >= MIN_PARAGRAPHS_PER_CHAPTER
+                    and length[j] + 1 > length[i]):
+                length[i], before[i] = length[j] + 1, j
+    if not marks:
+        return []
+    i = max(range(len(marks)), key=lambda k: length[k])
+    chain = []
+    while i != -1:
+        chain.append(marks[i][0])
+        i = before[i]
+    return chain[::-1]
 
 
 def _detect_allcaps_breaks(blocks: list) -> List[int]:
@@ -189,6 +275,11 @@ def detect_chapters(
     if total < MIN_PARAGRAPHS_FOR_SPLIT:
         return None
 
+    # Strategy 0: numbers counting upwards. The strongest evidence there is.
+    breaks = _detect_numbered_breaks(blocks)
+    if len(breaks) >= MIN_CHAPTER_BREAKS:
+        return _ensure_start(breaks, blocks, "numbered", is_first_content), "numbered"
+
     # Strategy 1: ALL-CAPS openings
     breaks = _detect_allcaps_breaks(blocks)
     if len(breaks) >= MIN_CHAPTER_BREAKS:
@@ -261,6 +352,8 @@ def _ensure_start(
             first_matches = (
                 _tag(blocks[0]) in ("h1", "h2", "h3") if blocks else False
             )
+        elif strategy == "numbered":
+            first_matches = False   # a marker at 0 is already a break
         elif strategy == "hr":
             first_matches = _tag(blocks[0]) == "hr" if blocks else False
 
@@ -306,7 +399,8 @@ def _extract_title(chapter_blocks: list) -> Optional[str]:
     return None
 
 
-def split_body(body, break_indices: List[int]) -> List[SubChapter]:
+def split_body(body, break_indices: List[int],
+               numbered: bool = False) -> List[SubChapter]:
     """Split a body element into sub-chapters at the given break points.
 
     Preferred strategy: slice the split root's top-level children between
@@ -319,6 +413,8 @@ def split_body(body, break_indices: List[int]) -> List[SubChapter]:
     Args:
         body: The original lxml <body> element.
         break_indices: Block-element indices where chapters start.
+        numbered: The breaks are chapter-number lines. The number is read
+            off and the line itself dropped, since it becomes the title.
 
     Returns:
         A list of SubChapter objects, each containing its own elements
@@ -343,7 +439,7 @@ def split_body(body, break_indices: List[int]) -> List[SubChapter]:
         anc(b) != anc(b - 1) for b in break_indices if b > 0
     )
     if not aligned:
-        return _split_flat(body, blocks, break_indices)
+        return _split_flat(body, blocks, break_indices, numbered)
 
     ns = body.nsmap.get(None, "http://www.w3.org/1999/xhtml")
     sub_chapters = []
@@ -364,16 +460,29 @@ def split_body(body, break_indices: List[int]) -> List[SubChapter]:
             new_body.append(deepcopy(child))
 
         chapter_blocks = blocks[start:end]
-        sub_chapters.append(SubChapter(
-            title=_extract_title(chapter_blocks),
-            elements=new_body,
-            paragraph_count=sum(1 for b in chapter_blocks if _tag(b) == "p"),
-        ))
+        sub_chapters.append(_sub_chapter(chapter_blocks, new_body, numbered))
 
     return sub_chapters
 
 
-def _split_flat(body, blocks: list, break_indices: List[int]) -> List[SubChapter]:
+def _sub_chapter(chapter_blocks: list, new_body, numbered: bool) -> SubChapter:
+    """Label one chapter's worth of copied elements."""
+    title, number = _extract_title(chapter_blocks), None
+    if numbered and chapter_blocks:
+        number, title = parse_chapter_marker(_get_text(chapter_blocks[0]))
+        if number:
+            marker = _get_block_elements(new_body)[0]
+            marker.getparent().remove(marker)
+    return SubChapter(
+        title=title,
+        elements=new_body,
+        paragraph_count=sum(1 for b in chapter_blocks if _tag(b) == "p"),
+        number=number,
+    )
+
+
+def _split_flat(body, blocks: list, break_indices: List[int],
+                numbered: bool = False) -> List[SubChapter]:
     """Fallback split: copy the flat block list between break points."""
     ns = body.nsmap.get(None, "http://www.w3.org/1999/xhtml")
     sub_chapters = []
@@ -386,11 +495,7 @@ def _split_flat(body, blocks: list, break_indices: List[int]) -> List[SubChapter
         for elem in chapter_blocks:
             new_body.append(deepcopy(elem))
 
-        sub_chapters.append(SubChapter(
-            title=_extract_title(chapter_blocks),
-            elements=new_body,
-            paragraph_count=sum(1 for b in chapter_blocks if _tag(b) == "p"),
-        ))
+        sub_chapters.append(_sub_chapter(chapter_blocks, new_body, numbered))
 
     return sub_chapters
 

@@ -4,7 +4,6 @@ Each sanitizer modifies an lxml element tree in place to clean up
 vendor-specific junk that would otherwise confuse the walker.
 """
 
-from lxml import etree
 
 
 def strip_gbs_anchors(root):

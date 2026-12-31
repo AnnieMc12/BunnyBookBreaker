@@ -13,8 +13,6 @@ import re
 import logging
 from typing import Optional, Tuple
 
-from lxml import etree
-
 from epub2docx.constants import (
     GENERIC_CHAPTER_PATTERN, USELESS_ALT_TEXT, SENTENCE_END_PATTERN,
     MAX_TITLE_LENGTH, CHAPTER_HEADING_PATTERN,
@@ -24,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 # Try importing OCR dependencies - they're optional
 try:
-    from PIL import Image, ImageFilter, ImageOps
+    from PIL import Image, ImageOps
     import pytesseract
     OCR_AVAILABLE = True
 except ImportError:
@@ -43,7 +41,7 @@ def is_ocr_available() -> bool:
 
 
 def _tag(elem):
-    t = elem.tag
+    t = elem.tag if isinstance(elem.tag, str) else ""  # comments aren't strings
     return t.split("}")[-1] if "}" in t else t
 
 

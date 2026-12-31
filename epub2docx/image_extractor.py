@@ -24,7 +24,7 @@ This module does three jobs:
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
 # An image reused this often and this small is page furniture, not content.

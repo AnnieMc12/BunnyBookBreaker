@@ -11,11 +11,11 @@ from lxml import etree
 
 from epub2docx.epub_parser import (
     parse_epub, SpineItem, _extract_text_from_html, is_chapter_item,
-    leading_heading, element_text,
+    leading_heading,
 )
 from epub2docx.sanitizers import sanitize_html
 from epub2docx.html_walker import (
-    walk_body, AddHeading, StartParagraph, AddRun, AddImage, ImagePolicy,
+    walk_body, AddHeading, StartParagraph, AddRun, ImagePolicy,
 )
 from epub2docx.image_extractor import (
     ImageLibrary, survey_images, lookup_image, write_manifest,
@@ -27,16 +27,12 @@ from epub2docx.title_resolver import (
     resolve_title, read_image_text, looks_like_title,
 )
 from epub2docx.notes_writer import NotesWriter
+from epub2docx.previous import set_aside, drop_duplicates, NOTES_NAME, PREVIOUS_FOLDER
 from epub2docx.chapter_splitter import should_split, detect_chapters, split_body, extract_orphaned_content
 from epub2docx.constants import (
     ILLEGAL_FILENAME_CHARS, MAX_FILENAME_LENGTH, CSS_CLASS_ROLES,
     GENERIC_CHAPTER_PATTERN, USELESS_ALT_TEXT,
 )
-
-try:
-    from send2trash import send2trash
-except ImportError:
-    send2trash = None
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +68,9 @@ CLASSIFICATION_LABELS = {
     "about_the_author": "About the Author",
     "cast_list": "Dramatis Personae",
 }
+
+# Longest full path Windows accepts by default, with a little slack
+WINDOWS_PATH_MAX = 255
 
 # A front/back-matter spine item shorter than this is a section divider
 # ("APPENDIX", "WESTEROS", the teaser page before an excerpt): nothing worth
@@ -113,10 +112,7 @@ def sanitize_filename(name: str) -> str:
     name = name.replace(":", " -").replace("/", " - ")
     name = ILLEGAL_FILENAME_CHARS.sub("", name)
     name = " ".join(name.split())
-    name = name.strip(". ")
-    if len(name) > MAX_FILENAME_LENGTH:
-        name = name[:MAX_FILENAME_LENGTH]
-    return name
+    return name.strip(". ")[:MAX_FILENAME_LENGTH].rstrip(". ")
 
 
 def smart_title_case(text: str) -> str:
@@ -252,7 +248,7 @@ def _parse_html(content):
         return etree.fromstring(content)
     except Exception:
         try:
-            return etree.fromstring(content, etree.HTMLParser())
+            return etree.fromstring(content, etree.HTMLParser(encoding="utf-8"))
         except Exception:
             return None
 
@@ -410,7 +406,6 @@ def _format_names(output_format: str) -> str:
 def convert_single_epub(
     epub_path: str,
     ocr_enabled: bool = True,
-    delete_original: bool = False,
     dry_run: bool = False,
     output_format: str = "md",
     pov_ordinals: bool = True,
@@ -425,9 +420,8 @@ def convert_single_epub(
     Args:
         epub_path: Path to the .epub file.
         ocr_enabled: Whether to attempt OCR for image-based titles.
-        delete_original: Whether to delete the original EPUB after conversion.
         dry_run: Report every decision (files, skips, detected splits)
-            without writing or deleting anything.
+            without writing anything.
         output_format: "md", "docx", or "both".
         pov_ordinals: In a book whose chapter titles recur (POV names),
             number them: Bran I, Bran II …
@@ -444,7 +438,8 @@ def convert_single_epub(
         cancel_check: Callable that returns True if conversion should be cancelled.
 
     Returns:
-        True if conversion succeeded, False if it failed or was cancelled.
+        True if the whole book converted; False if it was cancelled, or if
+        any piece of it could not be read or written.
     """
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"output_format must be one of {OUTPUT_FORMATS}")
@@ -458,6 +453,14 @@ def convert_single_epub(
 
     def cancelled():
         return cancel_check and cancel_check()
+
+    def stop_early() -> bool:
+        """Record what got written, so the next run knows it is partial."""
+        log("Cancelled.")
+        if not dry_run:
+            notes.add_issue("Cancelled partway: this book is incomplete.")
+            notes.write(os.path.join(output_dir, NOTES_NAME))
+        return False
 
     # Determine output folder
     epub_name = Path(epub_path).stem
@@ -474,8 +477,12 @@ def convert_single_epub(
         log(f"ERROR: Failed to parse EPUB: {e}")
         return False
 
+    # An earlier conversion of this book moves aside; it is never deleted
+    # or written over.
+    previous = None
     if not dry_run:
         os.makedirs(output_dir, exist_ok=True)
+        previous = set_aside(output_dir)
 
     notes = NotesWriter(
         book_title=Path(epub_path).name,
@@ -623,7 +630,11 @@ def convert_single_epub(
     section_prefix = None  # Label of the last front/back-matter divider
 
     def next_filename(label: str) -> str:
-        return f"{file_counter:0{pad}d} - {sanitize_filename(label)}"
+        # Windows refuses paths over 260 characters, which a long title in a
+        # deep folder reaches easily.
+        prefix = f"{file_counter:0{pad}d} - "
+        room = WINDOWS_PATH_MAX - len(output_dir) - len(prefix) - len("/.docx")
+        return prefix + sanitize_filename(label)[:max(room, 30)].rstrip(". ")
 
     def chapter_names(chapter_num: int, raw_title: str):
         """Return (display_title, file_label, ordinal_title) for a chapter."""
@@ -642,6 +653,7 @@ def convert_single_epub(
 
     def _append_continuation(item, body, target_base, target_label, why) -> bool:
         """Append this item's text to an earlier file; True on success."""
+        nonlocal hard_failures
         ops, _, _, mark, pending = walk_with_images(
             body, target_label or "", drop_banner=False)
         if not ops:
@@ -658,6 +670,7 @@ def convert_single_epub(
         except Exception as e:
             notes.add_issue(f"Failed to append {item.item_id} to {name}: {e}")
             log(f"  ERROR appending {item.item_id}: {e}")
+            hard_failures += 1
             return False
         finish_item(mark, pending, name + ".md")
         log(f"  Appended {item.item_id} ({paragraphs} paragraphs) to {name}")
@@ -679,8 +692,7 @@ def convert_single_epub(
 
     for index, item in enumerate(parsed.spine_items):
         if cancelled():
-            log("Cancelled.")
-            return False
+            return stop_early()
 
         classification = item.classification
 
@@ -842,7 +854,8 @@ def convert_single_epub(
                             )
                             hard_failures += 1
 
-            sub_chapters = split_body(body, break_indices)
+            sub_chapters = split_body(body, break_indices,
+                                      numbered=split_strategy == "numbered")
             log(f"  {'Would split' if dry_run else 'Split'} {item.item_id} "
                 f"into {len(sub_chapters)} chapters "
                 f"(strategy: {split_strategy})")
@@ -860,8 +873,7 @@ def convert_single_epub(
 
             for sub_ch in sub_chapters:
                 if cancelled():
-                    log("Cancelled.")
-                    return False
+                    return stop_early()
 
                 ops, unknown_classes, unhandled_tags, mark, pending = \
                     walk_with_images(sub_ch.elements, sub_ch.title or "")
@@ -881,7 +893,8 @@ def convert_single_epub(
                 if not ops:
                     continue
 
-                chapter_counter += 1
+                # A printed chapter number beats our own count
+                chapter_counter = sub_ch.number or chapter_counter + 1
                 chapter_num = chapter_counter
 
                 # Use the sub-chapter's detected title, or fall back
@@ -892,7 +905,7 @@ def convert_single_epub(
                 out_base = os.path.join(output_dir, next_filename(file_label))
                 filename = os.path.basename(out_base) + _format_names(output_format)
 
-                finish_item(mark, pending, filename)
+                finish_item(mark, pending, os.path.basename(out_base) + ".md")
                 if dry_run:
                     log(f"  Would create: {filename}")
                     notes.add_file(filename)
@@ -1058,35 +1071,6 @@ def convert_single_epub(
             log(f"  ERROR writing {filename}: {e}")
             hard_failures += 1
 
-    # Delete original if requested — but only when the conversion looks
-    # trustworthy: at least one real chapter written and no parse/write
-    # failures. A single surviving file out of thirty chapters is not
-    # success, and the source must outlive any conversion that lost content.
-    if delete_original and dry_run:
-        if file_counter > 0 and chapter_counter > 0 and hard_failures == 0:
-            log(f"  Would move original to trash: {Path(epub_path).name}")
-        else:
-            log(f"  Would KEEP original (failures or no chapters): "
-                f"{Path(epub_path).name}")
-    elif delete_original:
-        if file_counter > 0 and chapter_counter > 0 and hard_failures == 0:
-            try:
-                if send2trash is not None:
-                    send2trash(epub_path)
-                    log(f"  Moved original to trash: {Path(epub_path).name}")
-                else:
-                    os.remove(epub_path)
-                    log(f"  Deleted original: {Path(epub_path).name}")
-            except Exception as e:
-                log(f"  WARNING: Could not delete original: {e}")
-        else:
-            log(f"  Kept original ({hard_failures} failure(s), "
-                f"{chapter_counter} chapter(s)): {Path(epub_path).name}")
-            notes.add_issue(
-                "Original EPUB was NOT deleted: conversion had failures or "
-                "produced no chapters."
-            )
-
     # ── Images and the manifest ──────────────────────────────────────
     if library and library.refs:
         captioned = sum(1 for r in library.refs.values() if r.caption)
@@ -1128,12 +1112,19 @@ def convert_single_epub(
         return True
 
     # Write conversion notes
-    notes_path = os.path.join(output_dir, "CONVERSION NOTES.txt")
-    notes.write(notes_path)
-    log(f"  Notes: CONVERSION NOTES.txt ({len(notes.issues)} issues)")
+    notes.write(os.path.join(output_dir, NOTES_NAME))
+    log(f"  Notes: {NOTES_NAME} ({len(notes.issues)} issues)")
+    if previous:
+        changed = drop_duplicates(output_dir, previous)
+        if changed:
+            log(f"  {changed} file(s) from the last conversion that differ are "
+                f"in '{PREVIOUS_FOLDER}/{os.path.basename(previous)}'")
 
+    if hard_failures:
+        log(f"  PROBLEM: {hard_failures} piece(s) of this book could not be "
+            f"written — see {NOTES_NAME}")
     log(f"  Done: {file_counter} files created ({chapter_counter} chapters).")
-    return True
+    return hard_failures == 0
 
 
 def find_epubs(root_folder: str) -> list:
@@ -1149,7 +1140,6 @@ def find_epubs(root_folder: str) -> list:
 def convert_batch(
     root_folder: str,
     ocr_enabled: bool = True,
-    delete_original: bool = False,
     dry_run: bool = False,
     output_format: str = "md",
     pov_ordinals: bool = True,
@@ -1166,8 +1156,7 @@ def convert_batch(
     Args:
         root_folder: Root directory to search for .epub files.
         ocr_enabled: Whether to attempt OCR for image-based titles.
-        delete_original: Whether to delete originals after conversion.
-        dry_run: Report decisions without writing or deleting anything.
+        dry_run: Report decisions without writing anything.
         output_format: "md", "docx", or "both".
         pov_ordinals: Number recurring chapter titles (Bran I, Bran II …).
         extract_images: Keep each book's illustrations (see
@@ -1204,7 +1193,6 @@ def convert_batch(
             ok = convert_single_epub(
                 epub_path,
                 ocr_enabled=ocr_enabled,
-                delete_original=delete_original,
                 dry_run=dry_run,
                 output_format=output_format,
                 pov_ordinals=pov_ordinals,

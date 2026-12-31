@@ -1,7 +1,7 @@
 """Accumulates conversion notes per book and writes CONVERSION NOTES.txt."""
 
 from datetime import date
-from typing import List, Optional
+from typing import List
 
 
 class NotesWriter:

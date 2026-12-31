@@ -211,7 +211,7 @@ def _collect_unknown_classes(elem):
 
 # Tags whose subtree is never document content
 _IGNORED_TAGS = {"head", "script", "style", "title", "meta", "link", "nav",
-                 "hr", "br", "img"}
+                 "br", "img"}
 
 # Containers we recurse into looking for block content
 _CONTAINER_TAGS = {"body", "html", "div", "section", "article", "aside",
@@ -258,8 +258,11 @@ def walk_body(body, images: Optional[ImagePolicy] = None
     policy = images or ImagePolicy()
     plan_images(body, policy)
 
-    for child in body:
-        _walk_block(child, ops, unknown_classes, unhandled_tags, policy=policy)
+    _walk_children(body, ops, unknown_classes, unhandled_tags, None, policy)
+
+    # A rule at the very end closes the chapter; it doesn't break a scene
+    while ops and isinstance(ops[-1], AddSceneBreak):
+        ops.pop()
 
     return ops, sorted(set(unknown_classes)), sorted(unhandled_tags)
 
@@ -272,6 +275,13 @@ def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None,
     tag = _tag(elem)
 
     if tag in _IGNORED_TAGS or _is_dropped(elem):
+        return
+
+    if tag == "hr":
+        # A rule between passages is a scene break. One straight after the
+        # title, or doubled up, is decoration.
+        if ops and not isinstance(ops[-1], (AddSceneBreak, AddHeading)):
+            ops.append(AddSceneBreak())
         return
 
     if tag in _HEADING_TAGS:
@@ -350,15 +360,46 @@ def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None,
 def _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style, policy=None):
     """Emit an element that may be a paragraph leaf or hold nested blocks."""
     if _has_block_children(elem):
-        # Direct text before the first block child still needs a home
-        if elem.text and elem.text.strip():
-            ops.append(StartParagraph(style=style or "body_text"))
-            ops.append(AddRun(text=elem.text))
-        for child in elem:
-            _walk_block(child, ops, unknown_classes, unhandled_tags, style,
-                        policy)
+        _walk_children(elem, ops, unknown_classes, unhandled_tags, style, policy)
     else:
         _emit_paragraph(elem, ops, style, policy)
+
+
+def _walk_children(elem, ops, unknown_classes, unhandled_tags, style, policy):
+    """Walk a container's children, giving loose text a paragraph of its own.
+
+    Words can sit directly in a <div> beside its paragraphs, plain or partly
+    styled: <div>He said <i>no</i>.<p>…</p></div>. A browser shows such a run
+    as one paragraph, so it is gathered into one here.
+    """
+    loose: List[AddRun] = []
+
+    def flush():
+        if "".join(r.text for r in loose).strip():
+            ops.append(StartParagraph(style=style or "body_text"))
+            ops.extend(loose)
+        loose.clear()
+
+    if elem.text:
+        loose.append(AddRun(text=_prose(elem.text)))
+    for child in elem:
+        tag = _tag(child)
+        if tag == "br":
+            loose.append(AddRun(text="\n"))
+        elif (tag in _INLINE_TAGS and not _get_role(child)
+              and not _is_dropped(child)
+              and "".join(child.itertext()).strip()
+              and not _has_block_children(child)
+              and not any(_tag(c) == "img" for c in child.iter())):
+            unknown_classes.extend(_collect_unknown_classes(child))
+            loose.extend(_styled_runs(child))
+        elif tag:
+            flush()
+            _walk_block(child, ops, unknown_classes, unhandled_tags, style,
+                        policy)
+        if child.tail:
+            loose.append(AddRun(text=_prose(child.tail)))
+    flush()
 
 
 def _emit_images(elem, ops, policy) -> bool:
@@ -430,6 +471,8 @@ def _extract_full_text(elem) -> str:
     parts = []
 
     def _walk(node):
+        if not _tag(node):
+            return   # a comment
         if node.text:
             parts.append(node.text)
         for child in node:
@@ -449,6 +492,18 @@ def _extract_full_text(elem) -> str:
 
 def _extract_runs(elem) -> List[AddRun]:
     """Extract text runs with formatting from a paragraph element."""
+    runs = _styled_runs(elem)
+    _plain_drop_cap(runs)
+    return runs
+
+
+def _prose(text: str) -> str:
+    """A line ending in the source is a space; only <br> breaks a line."""
+    return " " if text == "\n" else text
+
+
+def _styled_runs(elem) -> List[AddRun]:
+    """An element's text as runs, each knowing if it is italic or bold."""
     runs: List[AddRun] = []
 
     def _walk(node, italic=False, bold=False):
@@ -462,9 +517,11 @@ def _extract_runs(elem) -> List[AddRun]:
         if tag in ("b", "strong"):
             node_bold = True
 
-        # This node's direct text
+        # This node's direct text (a comment's text is nobody's prose)
+        if not tag:
+            return
         if node.text:
-            runs.append(AddRun(text=node.text, italic=node_italic, bold=node_bold))
+            runs.append(AddRun(text=_prose(node.text), italic=node_italic, bold=node_bold))
 
         # Process children
         for child in node:
@@ -477,11 +534,15 @@ def _extract_runs(elem) -> List[AddRun]:
                 _walk(child, node_italic, node_bold)
             # Tail text after child
             if child.tail:
-                runs.append(AddRun(text=child.tail, italic=node_italic, bold=node_bold))
+                runs.append(AddRun(text=_prose(child.tail), italic=node_italic, bold=node_bold))
 
     _walk(elem)
+    return runs
 
-    # Drop-cap normalisation. Publishers wrap a chapter's first letter in
+
+def _plain_drop_cap(runs: List[AddRun]):
+    """Turn a formatted drop cap back into the first letter of its word."""
+    # Publishers wrap a chapter's first letter in
     # <strong>/<big>/<span> ("<strong>T</strong>hey traveled…"), which would
     # otherwise come out as a bold "T" glued to "hey". If the opening run is
     # one formatted letter and the next run continues the same word, strip
@@ -495,5 +556,3 @@ def _extract_runs(elem) -> List[AddRun]:
             and second.text[:1].isalpha() and second.text[:1].islower()
         ):
             runs[0] = AddRun(text=first.text, bold=False, italic=False)
-
-    return runs

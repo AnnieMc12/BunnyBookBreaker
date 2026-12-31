@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -248,10 +247,6 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._images_cb.setFont(QFont("Georgia", 10))
         self._images_cb.setChecked(True)
         opts_layout.addWidget(self._images_cb)
-
-        self._delete_cb = QCheckBox("Delete original EPUBs after conversion")
-        self._delete_cb.setFont(QFont("Georgia", 10))
-        opts_layout.addWidget(self._delete_cb)
 
         self._dry_run_cb = QCheckBox(
             "Dry run — just show what would happen, write nothing"
@@ -551,16 +546,6 @@ class BunnyBookBreakerWindow(QMainWindow):
             self._message_label.setText("No EPUBs in there... *yawns*")
             return
 
-        if self._delete_cb.isChecked() and not self._dry_run_cb.isChecked():
-            ok = QMessageBox.question(
-                self, "Confirm",
-                f"This will convert {len(epubs)} EPUB(s) and DELETE the originals.\n"
-                "Are you sure?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if ok != QMessageBox.StandardButton.Yes:
-                return
-
         self._running = True
         self._cancel_event.clear()
         self._total_books = len(epubs)
@@ -574,7 +559,7 @@ class BunnyBookBreakerWindow(QMainWindow):
         # touch Qt widgets.
         self._worker_thread = threading.Thread(
             target=self._run_conversion,
-            args=(folder, self._ocr_cb.isChecked(), self._delete_cb.isChecked(),
+            args=(folder, self._ocr_cb.isChecked(),
                   self._dry_run_cb.isChecked(), self._format_combo.currentData(),
                   self._images_cb.isChecked()),
             daemon=True,
@@ -582,8 +567,7 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._worker_thread.start()
 
     def _run_conversion(self, folder: str, ocr_enabled: bool,
-                        delete_original: bool, dry_run: bool,
-                        output_format: str, extract_images: bool = True):
+                        dry_run: bool, output_format: str, extract_images: bool = True):
         signals = self._signals
 
         def on_progress(msg):
@@ -600,7 +584,6 @@ class BunnyBookBreakerWindow(QMainWindow):
             result = convert_batch(
                 root_folder=folder,
                 ocr_enabled=ocr_enabled,
-                delete_original=delete_original,
                 dry_run=dry_run,
                 output_format=output_format,
                 extract_images=extract_images,

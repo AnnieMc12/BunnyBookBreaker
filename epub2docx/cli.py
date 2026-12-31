@@ -64,10 +64,6 @@ def build_parser() -> argparse.ArgumentParser:
              "object of {image filename: heading text}",
     )
     parser.add_argument(
-        "--delete-original", action="store_true",
-        help="move each EPUB to the trash after a clean conversion",
-    )
-    parser.add_argument(
         "-q", "--quiet", action="store_true",
         help="only print one line per book",
     )
@@ -99,24 +95,34 @@ def main(argv=None) -> int:
 
     progress = (lambda msg: None) if args.quiet else print
     succeeded = 0
+    problems = []
     for i, epub_path in enumerate(epubs, start=1):
         print(f"[{i}/{len(epubs)}] {Path(epub_path).name}")
-        ok = convert_single_epub(
-            epub_path,
-            ocr_enabled=not args.no_ocr,
-            delete_original=args.delete_original,
-            dry_run=args.dry_run,
-            output_format=args.format,
-            pov_ordinals=not args.no_pov_ordinals,
-            extract_images=not args.no_images,
-            image_folder=args.image_folder,
-            trust_ocr_headings=args.trust_ocr_headings,
-            on_progress=progress,
-        )
-        succeeded += bool(ok)
+        try:
+            ok = convert_single_epub(
+                epub_path,
+                ocr_enabled=not args.no_ocr,
+                dry_run=args.dry_run,
+                output_format=args.format,
+                pov_ordinals=not args.no_pov_ordinals,
+                extract_images=not args.no_images,
+                image_folder=args.image_folder,
+                trust_ocr_headings=args.trust_ocr_headings,
+                on_progress=progress,
+            )
+        except Exception as e:
+            # One bad book must not cost the rest of the batch.
+            print(f"    ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+            ok = False
+        if ok:
+            succeeded += 1
+        else:
+            problems.append(Path(epub_path).name)
 
     print(f"Done: {succeeded}/{len(epubs)} succeeded."
           + (" (dry run — nothing written)" if args.dry_run else ""))
+    for name in problems:
+        print(f"    needs a look: {name}")
     return 0 if succeeded == len(epubs) else 1
 
 

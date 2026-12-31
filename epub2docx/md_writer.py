@@ -20,8 +20,12 @@ _BREAK = "\x00"
 # Characters that would be read as markdown inline syntax
 _INLINE_SPECIALS = re.compile(r"([\\*_`])")
 
-# A block that starts like a heading, quote, list item, or numbered list
-_BLOCK_START = re.compile(r"^(#{1,6}\s|>|[-+]\s|\d+[.)]\s)")
+# A block that starts like a heading, quote, or list item
+_BLOCK_START = re.compile(r"^(#{1,6}\s|>|[-+]\s)")
+
+# …or like a numbered list. Only punctuation can be escaped in markdown, so
+# the backslash goes before the dot ("1\\. "), never before the digit.
+_NUMBERED_START = re.compile(r"^(\d{1,9})([.)]\s)")
 
 
 def write_markdown(
@@ -204,7 +208,9 @@ def _render_runs(runs: List[AddRun]) -> str:
     text = re.sub(rf" *{_BREAK} *", "  \n", text).strip()
     # Collapse runs of breaks / breaks at the edges
     text = re.sub(r"(  \n)+$", "", text).lstrip()
-    if _BLOCK_START.match(text):
+    if text[:1].isdigit():
+        text = _NUMBERED_START.sub(r"\1\\\2", text)
+    elif _BLOCK_START.match(text):
         text = "\\" + text
     return text
 

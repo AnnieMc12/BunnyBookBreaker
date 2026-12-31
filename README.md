@@ -38,8 +38,12 @@ python -m epub2docx --format both --dry-run Books/     # preview, write nothing
 
 Options: `--format {md,docx,both}`, `--dry-run`, `--no-ocr`,
 `--no-pov-ordinals`, `--no-images`, `--image-folder NAME`,
-`--trust-ocr-headings`, `--stamp-headings TITLES.json`, `--delete-original`
-(moves the EPUB to the trash after a clean conversion), `-q`.
+`--trust-ocr-headings`, `--stamp-headings TITLES.json`, `-q`.
+
+Bunny never deletes anything. Your EPUBs are only read. If a book has been
+converted before, any earlier chapter that differs from the new one moves
+into a `Previous conversions` folder inside the book's folder instead of being
+written over, so edits you made to it are safe.
 
 ## GUI
 
@@ -137,7 +141,8 @@ points at a file names it — nested entries pointing at anchors inside the
 same file do not overwrite the parent.
 
 Old single-file Calibre conversions with no chapter structure get split by
-textual heuristics (ALL-CAPS openings, headings, horizontal rules). A book the
+textual heuristics (chapter numbers counting upwards, ALL-CAPS openings,
+headings, horizontal rules). A book the
 publisher already split one chapter per file never goes through that path.
 
 ## Tests

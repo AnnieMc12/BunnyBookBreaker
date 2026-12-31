@@ -6,7 +6,7 @@ NCX navigation labels, images, and classified spine items.
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import ebooklib
 from ebooklib import epub
@@ -85,7 +85,7 @@ def parse_epub(epub_path: str) -> ParsedEpub:
 
         href = item.get_name()
         ncx_label = ncx_labels.get(href)
-        content = item.get_content()
+        content = _clean_page(item)
 
         classification = _classify_item(item_id, ncx_label, content)
 
@@ -105,6 +105,85 @@ def parse_epub(epub_path: str) -> ParsedEpub:
         spine_items=spine_items,
         images=images,
     )
+
+
+def _clean_page(item) -> bytes:
+    """A spine item's markup, as the publisher wrote it.
+
+    ebooklib's own get_content() re-indents the page. Where a paragraph
+    holds nothing but styled pieces (<span>T</span><span>he</span>) that puts
+    white space between them and "The" comes out "T he". So the raw file is
+    parsed here instead and written back without any indenting.
+
+    Comments and processing instructions go too: they are notes between
+    typesetters, and their text used to surface in the middle of a sentence.
+    """
+    raw = getattr(item, "content", None)
+    if not isinstance(raw, (bytes, str)) or not raw:
+        return item.get_content()
+    if isinstance(raw, bytes):
+        raw = _decode_page(raw)
+    # An encoding declaration is meaningless (and an error) in decoded text
+    raw = re.sub(r"^\s*<\?xml[^>]*\?>", "", raw.lstrip("\ufeff"), count=1)
+    # The HTML parser reads <a id="x"/> as an anchor that is never closed,
+    # and <title/> as a title that swallows the page.
+    raw = re.sub(
+        r"<(a|span|p|div|i|b|em|strong|title|script|style)((?:\s[^<>]*)?)/>",
+        r"<\1\2></\1>", raw, flags=re.I)
+    try:
+        tree = etree.fromstring(raw, etree.HTMLParser())
+        body = tree.find(".//body") if tree is not None else None
+    except Exception:
+        body = None
+    if body is None:
+        return item.get_content()
+
+    for node in list(body.iter(etree.Comment, etree.ProcessingInstruction)):
+        _remove_keeping_tail(node)
+
+    # Rebuild a bare page. Attributes on <body> were never kept before and
+    # are layout, not content.
+    page = etree.Element("html")
+    new_body = etree.SubElement(page, "body")
+    new_body.text = body.text
+    for child in list(body):
+        new_body.append(child)
+    markup = etree.tostring(page, encoding="unicode")
+    return markup.replace(
+        "<html>",
+        '<html xmlns="http://www.w3.org/1999/xhtml" '
+        'xmlns:epub="http://www.idpf.org/2007/ops">', 1,
+    ).encode("utf-8")
+
+
+def _decode_page(raw: bytes) -> str:
+    """Decode a page: UTF-8, then whatever it claims to be, then cp1252."""
+    declared = re.search(rb"(?:encoding|charset)=[\"']?([\w-]+)", raw[:1024])
+    encodings = ["utf-8-sig"]
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encodings.insert(0, "utf-16")
+    if declared:
+        encodings.append(declared.group(1).decode("ascii"))
+    encodings.append("cp1252")
+    for encoding in encodings:
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _remove_keeping_tail(node):
+    """Take a node out of the tree but leave the text that follows it."""
+    parent = node.getparent()
+    if parent is None:
+        return
+    prev = node.getprevious()
+    if prev is not None:
+        prev.tail = (prev.tail or "") + (node.tail or "")
+    else:
+        parent.text = (parent.text or "") + (node.tail or "")
+    parent.remove(node)
 
 
 def _get_metadata(book, key: str) -> Optional[str]:
@@ -290,7 +369,7 @@ def _parse_leniently(content: bytes):
         return etree.fromstring(content)
     except Exception:
         try:
-            return etree.fromstring(content, etree.HTMLParser())
+            return etree.fromstring(content, etree.HTMLParser(encoding="utf-8"))
         except Exception:
             return None
 

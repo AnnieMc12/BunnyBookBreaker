@@ -16,7 +16,7 @@ from epub2docx.constants import CHAPTER_HEADING_PATTERN
 from epub2docx.converter import convert_single_epub, _part_title
 from epub2docx.epub_parser import (
     _classify_item, _reclassify_leading_matter, is_chapter_item, SpineItem,
-    leading_heading, parse_epub,
+    leading_heading,
 )
 from epub2docx.html_walker import walk_body, AddHeading, StartParagraph
 from epub2docx.title_resolver import looks_like_title
