@@ -60,7 +60,13 @@ def parse_epub(epub_path: str) -> ParsedEpub:
     Returns:
         A ParsedEpub with classified spine items and image data.
     """
-    book = epub.read_epub(epub_path)
+    try:
+        book = epub.read_epub(epub_path)
+    except Exception:
+        # Older versions of ebooklib give up on the whole book when its
+        # table of contents is empty or broken. The chapters are still there.
+        book = epub.read_epub(epub_path, {"ignore_ncx": True})
+        book.toc = book.toc or []
 
     # Extract metadata
     title = _get_metadata(book, "title") or "Unknown Title"
@@ -218,7 +224,14 @@ def _build_ncx_labels(book) -> Dict[str, str]:
                 if href and item.title:
                     labels.setdefault(href, item.title)
 
-    _walk_toc(book.toc)
+    # Depending on its version, ebooklib hands back an empty or one-line
+    # table of contents bare instead of in a list.
+    toc = book.toc
+    if not isinstance(toc, (list, tuple)):
+        toc = [toc] if toc else []
+    elif isinstance(toc, tuple) and len(toc) == 2 and isinstance(toc[1], (list, tuple)):
+        toc = [toc]
+    _walk_toc(toc)
     return labels
 
 

@@ -114,6 +114,22 @@ class TestText(BookTest):
         self.assertIn("He said \u201cdon\u2019t\u201d \u2014 twice.", self.read())
 
 
+class TestBrokenContents(BookTest):
+    def test_unreadable_table_of_contents(self):
+        from unittest import mock
+        from epub2docx import epub_parser
+        real = epub_parser.epub.read_epub
+
+        def picky(path, options=None):
+            if not (options or {}).get("ignore_ncx"):
+                raise IndexError("list index out of range")
+            return real(path, options)
+
+        with mock.patch.object(epub_parser.epub, "read_epub", picky):
+            self.assertTrue(self.convert([(None, PROSE)] * 3))
+        self.assertEqual(len(self.chapters()), 3)
+
+
 class TestNumberedChapters(BookTest):
     def page(self, numbers, per=10):
         return "".join(
