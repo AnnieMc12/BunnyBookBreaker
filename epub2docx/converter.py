@@ -775,6 +775,18 @@ def convert_single_epub(
         # Sanitize
         sanitize_html(body)
 
+        # Check if this spine item contains multiple chapters that
+        # need splitting (common in poorly-structured EPUBs where
+        # the entire book is packed into one or two HTML files).
+        # Never on a book the publisher already split by chapter.
+        detected = None
+        if classification == "chapter" and not prechaptered and should_split(body):
+            detected = detect_chapters(
+                body, is_first_content=(chapter_counter == 0))
+        # Calibre's second half of a book holds chapters of its own. Printed
+        # numbers prove it; the weaker clues don't outrank "same file, cut".
+        has_own_chapters = detected is not None and detected[1] == "numbered"
+
         # ── Text that belongs to a file already written ──────────────
         # Calibre cuts oversized files in two; the tail carries no label
         # and belongs to the piece before it.
@@ -786,6 +798,7 @@ def convert_single_epub(
             and last_output_base is not None
             and stem and stem == prev_stem
             and stem_counts[stem] <= SPLIT_STEM_MAX_ITEMS
+            and not has_own_chapters
         ):
             if _append_continuation(
                 item, body, last_output_base, last_output_label,
@@ -808,16 +821,6 @@ def convert_single_epub(
             notes.add_skipped(
                 f"{item.item_id}: No text content extracted (Part body)")
             continue
-
-        # Check if this spine item contains multiple chapters that
-        # need splitting (common in poorly-structured EPUBs where
-        # the entire book is packed into one or two HTML files).
-        # Never on a book the publisher already split by chapter.
-        if classification == "chapter" and not prechaptered and should_split(body):
-            is_first_content = (chapter_counter == 0)
-            detected = detect_chapters(body, is_first_content=is_first_content)
-        else:
-            detected = None
 
         if detected is not None:
             break_indices, split_strategy = detected

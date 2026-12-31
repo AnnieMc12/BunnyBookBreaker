@@ -141,6 +141,24 @@ class TestNumberedChapters(BookTest):
         self.assertEqual(len(self.chapters()), 16)
         self.assertIn("End of eight.", self.read("07 - Chapter 8.md"))
 
+    def test_book_calibre_cut_in_half(self):
+        # Both halves share a stem, which used to mean "glue the second on"
+        make_epub(self.epub, [(None, self.page(range(1, 9))),
+                              (None, "<p>End of eight.</p>" + self.page(range(9, 17)))])
+        fixed = self.epub + ".tmp"
+        with zipfile.ZipFile(self.epub) as a, zipfile.ZipFile(fixed, "w") as b:
+            for name in a.namelist():
+                data = a.read(name)
+                for n in (1, 2):
+                    old, new = f"p{n:02d}.xhtml", f"whole_split_{n:03d}.xhtml"
+                    name = name.replace(old, new)
+                    data = data.replace(f'"{old}"'.encode(), f'"{new}"'.encode())
+                b.writestr(name, data)
+        os.replace(fixed, self.epub)
+        convert_single_epub(self.epub, ocr_enabled=False)
+        self.assertEqual(len(self.chapters()), 16)
+        self.assertIn("End of eight.", self.read("07 - Chapter 8.md"))
+
     def test_contents_list_is_not_chapters(self):
         from lxml import etree
         body = etree.fromstring(
