@@ -241,6 +241,14 @@ class BunnyBookBreakerWindow(QMainWindow):
             ocr_note.setProperty("class", "subtitle")
             opts_layout.addWidget(ocr_note)
 
+        self._images_cb = QCheckBox(
+            "Keep illustrations — save them beside the chapters, named "
+            "from their captions"
+        )
+        self._images_cb.setFont(QFont("Georgia", 10))
+        self._images_cb.setChecked(True)
+        opts_layout.addWidget(self._images_cb)
+
         self._delete_cb = QCheckBox("Delete original EPUBs after conversion")
         self._delete_cb.setFont(QFont("Georgia", 10))
         opts_layout.addWidget(self._delete_cb)
@@ -567,14 +575,15 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._worker_thread = threading.Thread(
             target=self._run_conversion,
             args=(folder, self._ocr_cb.isChecked(), self._delete_cb.isChecked(),
-                  self._dry_run_cb.isChecked(), self._format_combo.currentData()),
+                  self._dry_run_cb.isChecked(), self._format_combo.currentData(),
+                  self._images_cb.isChecked()),
             daemon=True,
         )
         self._worker_thread.start()
 
     def _run_conversion(self, folder: str, ocr_enabled: bool,
                         delete_original: bool, dry_run: bool,
-                        output_format: str):
+                        output_format: str, extract_images: bool = True):
         signals = self._signals
 
         def on_progress(msg):
@@ -594,6 +603,7 @@ class BunnyBookBreakerWindow(QMainWindow):
                 delete_original=delete_original,
                 dry_run=dry_run,
                 output_format=output_format,
+                extract_images=extract_images,
                 on_progress=on_progress,
                 on_book_start=on_book_start,
                 on_book_done=on_book_done,

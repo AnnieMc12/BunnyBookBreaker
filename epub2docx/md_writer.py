@@ -11,7 +11,7 @@ import re
 from typing import List, Optional
 
 from epub2docx.html_walker import (
-    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak,
+    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak, AddImage,
 )
 
 # Sentinel for a hard line break (<br>) inside a paragraph
@@ -80,6 +80,9 @@ def _render_ops(ops: List[DocOp]) -> List[str]:
             if text:
                 level = min(op.level + 1, 6)  # the file's H1 is the chapter title
                 blocks.append("#" * level + " " + _escape_inline(text))
+        elif isinstance(op, AddImage):
+            flush()
+            blocks.extend(_render_image(op))
         elif isinstance(op, AddSceneBreak):
             flush()
             blocks.append("* * *")
@@ -97,6 +100,36 @@ def _render_ops(ops: List[DocOp]) -> List[str]:
         lines.append(block)
         lines.append("")
     return lines
+
+
+def _render_image(op: AddImage) -> List[str]:
+    """An image link, with its caption repeated as an italic line beneath.
+
+    The caption lives in the alt text so the link still says what it shows
+    when the file is read raw, and on its own line so it is searchable
+    prose rather than link syntax.
+    """
+    if not op.relpath:
+        return []
+    caption = _collapse(op.caption)
+    alt = caption.replace("[", "(").replace("]", ")") or "Illustration"
+    blocks = [f"![{alt}]({_url_path(op.relpath)})"]
+    if caption:
+        blocks.append(f"*{_escape_inline(caption)}*")
+    return blocks
+
+
+def _url_path(relpath: str) -> str:
+    """Percent-encode the characters that would break a markdown link."""
+    out = []
+    for ch in relpath:
+        if ch == " ":
+            out.append("%20")
+        elif ch in "()<>\"'":
+            out.append("%%%02X" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _render_block(runs: List[AddRun], style: str) -> str:

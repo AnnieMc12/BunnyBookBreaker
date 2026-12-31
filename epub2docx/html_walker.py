@@ -5,10 +5,14 @@ of DocOp dataclass objects that the docx_writer consumes. This keeps
 parsing and writing independently testable.
 """
 
+import os
+import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Callable, List, Optional, Set
 
-from epub2docx.constants import CSS_CLASS_ROLES
+from epub2docx.constants import (
+    CSS_CLASS_ROLES, CLASS_PATTERN_ROLES, DROPPED_CLASSES,
+)
 
 
 # --- Document operation types ---
@@ -23,6 +27,8 @@ class DocOp:
 class AddHeading(DocOp):
     text: str = ""
     level: int = 1
+    image_src: str = ""   # set when the heading is a picture of its own words
+    image_alt: str = ""   # that image's alt text, if the publisher wrote any
 
 
 @dataclass
@@ -38,15 +44,58 @@ class AddRun(DocOp):
 
 
 @dataclass
+class AddImage(DocOp):
+    """An illustration kept from the source, with its caption if it had one."""
+    src: str = ""          # the src exactly as the HTML wrote it
+    relpath: str = ""      # where the writer should point (images folder)
+    caption: str = ""
+
+
+@dataclass
 class AddSceneBreak(DocOp):
     pass
+
+
+@dataclass
+class ImagePolicy:
+    """How a walk should treat <img> elements.
+
+    Disabled (the default) reproduces Bunny's old behaviour: images are
+    dropped and only their text survives. Enabled, the walker emits an
+    AddImage for every illustration and asks ``register`` to name it.
+
+    ``decorative`` holds the basenames the census judged to be page
+    furniture — a bullet glyph, a rule, the ornament at the head of every
+    sidebar. Alone in a paragraph they are dropped; leading a paragraph
+    that has text, they mean the paragraph is a list item, which is what
+    a hanging-indent list with a glyph bullet actually is.
+    """
+    enabled: bool = False
+    decorative: Set[str] = field(default_factory=set)
+    label: str = ""        # section this walk is in, for unnamed images
+    register: Optional[Callable] = None   # (src, caption, label) -> relpath
+
+    def is_decorative(self, src: str) -> bool:
+        return os.path.basename(src or "") in self.decorative
+
+    def claim(self, src: str, caption: str) -> Optional[str]:
+        if not self.register:
+            return None
+        return self.register(src, caption, self.label)
 
 
 # --- Walker ---
 
 def _tag(elem):
-    """Get the local tag name, stripping any namespace."""
+    """Get the local tag name, stripping any namespace.
+
+    Comments and processing instructions have a callable for a .tag; they
+    are not elements and have no name, so they get an empty one rather
+    than blowing up whichever caller happened to reach them first.
+    """
     t = elem.tag
+    if not isinstance(t, str):
+        return ""
     return t.split("}")[-1] if "}" in t else t
 
 
@@ -60,7 +109,17 @@ def _get_role(elem):
         role = CSS_CLASS_ROLES.get(c)
         if role and role != "ignore_wrapper":
             return role
+    # Nothing named it; fall back to what the class name looks like.
+    for pattern, role in CLASS_PATTERN_ROLES:
+        if pattern.search(cls):
+            return role
     return None
+
+
+def _is_dropped(elem):
+    """True for rendering scaffolding that is not content at any level."""
+    return any(c.lower() in DROPPED_CLASSES
+               for c in elem.attrib.get("class", "").split())
 
 
 def _is_scene_break(elem):
@@ -79,6 +138,57 @@ def _is_chapter_number(elem):
         if CSS_CLASS_ROLES.get(c) == "chapter_number":
             return True
     return False
+
+
+_CAPTION_CLASS = re.compile(r"caption|figcap", re.I)
+
+
+def _is_caption(elem):
+    """A caption block, by mapped role, class name, or <figcaption>."""
+    if _tag(elem) == "figcaption":
+        return True
+    return _get_role(elem) == "caption" or bool(
+        _CAPTION_CLASS.search(elem.attrib.get("class", "")))
+
+
+def _img_srcs(elem):
+    return [c.attrib.get("src", "") for c in elem.iter()
+            if isinstance(c.tag, str) and _tag(c) == "img"]
+
+
+def plan_images(body, policy: "ImagePolicy"):
+    """Annotate the tree so the walk can pair images with their captions.
+
+    Publishers set a caption as a sibling block right after the image
+    ("<p class=center><img></p><p class=caption>…"), so the pairing needs
+    a look at the next sibling — awkward inside a recursive descent. This
+    pre-pass marks the image with its caption text and marks the caption
+    block as already consumed, and the walk then needs no lookahead.
+    """
+    if not policy or not policy.enabled:
+        return
+    for parent in body.iter():
+        if not isinstance(parent.tag, str):
+            continue
+        kids = [c for c in parent if isinstance(c.tag, str)]
+        for i, elem in enumerate(kids):
+            if _tag(elem) in _HEADING_TAGS:
+                continue
+            srcs = [s for s in _img_srcs(elem) if not policy.is_decorative(s)]
+            if not srcs or "".join(elem.itertext()).strip():
+                continue
+            nxt = kids[i + 1] if i + 1 < len(kids) else None
+            if nxt is None or not _is_caption(nxt):
+                continue
+            text = " ".join("".join(nxt.itertext()).split())
+            if not text:
+                continue
+            for child in elem.iter():
+                if isinstance(child.tag, str) and _tag(child) == "img" \
+                        and child.attrib.get("src", "") == srcs[0]:
+                    child.set("data-bbb-caption", text)
+                    break
+            nxt.set("data-bbb-consumed", "1")
 
 
 def _has_only_image(elem):
@@ -125,11 +235,16 @@ def _has_block_children(elem) -> bool:
     )
 
 
-def walk_body(body) -> tuple[List[DocOp], List[str], List[str]]:
+def walk_body(body, images: Optional[ImagePolicy] = None
+              ) -> tuple[List[DocOp], List[str], List[str]]:
     """Walk an HTML <body> element and emit document operations.
 
     Args:
         body: An lxml Element for the <body> tag (already sanitized).
+        images: Optional ImagePolicy. Without one, images are dropped as
+            they always were; with one enabled, illustrations survive as
+            AddImage ops and image-only headings keep their src so the
+            caller can resolve the words out of the picture.
 
     Returns:
         A tuple of (DocOp list, unknown CSS class names, unhandled block
@@ -140,63 +255,90 @@ def walk_body(body) -> tuple[List[DocOp], List[str], List[str]]:
     unknown_classes: List[str] = []
     unhandled_tags: set = set()
 
+    policy = images or ImagePolicy()
+    plan_images(body, policy)
+
     for child in body:
-        _walk_block(child, ops, unknown_classes, unhandled_tags)
+        _walk_block(child, ops, unknown_classes, unhandled_tags, policy=policy)
 
     return ops, sorted(set(unknown_classes)), sorted(unhandled_tags)
 
 
-def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None):
+def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None,
+                policy=None):
     """Dispatch one block-level element, recursing into containers."""
     if not isinstance(elem.tag, str):  # comments, processing instructions
         return
     tag = _tag(elem)
 
-    if tag in _IGNORED_TAGS:
+    if tag in _IGNORED_TAGS or _is_dropped(elem):
         return
 
     if tag in _HEADING_TAGS:
         unknown_classes.extend(_collect_unknown_classes(elem))
         text = _extract_full_text(elem).strip()
+        level = int(tag[1])
+        if text and not _looks_like_title(text):
+            # Displayed text set as a heading for emphasis — a sign, a
+            # note, an order shouted across a hangar. It reads as a quote,
+            # not as a section of the book.
+            _emit_paragraph(elem, ops, "block_quote", policy)
+            return
         if text:
-            ops.append(AddHeading(text=text, level=int(tag[1])))
+            ops.append(AddHeading(text=text, level=level))
+            if policy and policy.enabled:
+                policy.label = text
+        elif policy and policy.enabled:
+            # A heading that is a picture of its own words. Keep the src
+            # so the caller can read the title out of the image instead
+            # of losing the section break entirely.
+            imgs = [c for c in elem.iter()
+                    if isinstance(c.tag, str) and _tag(c) == "img"
+                    and not policy.is_decorative(c.attrib.get("src", ""))]
+            if imgs:
+                ops.append(AddHeading(
+                    text="", level=level,
+                    image_src=imgs[0].attrib.get("src", ""),
+                    image_alt=imgs[0].attrib.get("alt", ""),
+                ))
         return
 
     if tag == "p" or tag in _INLINE_TAGS:
         unknown_classes.extend(_collect_unknown_classes(elem))
-        _emit_paragraph(elem, ops, style)
+        _emit_paragraph(elem, ops, style, policy)
         return
 
     if tag in ("ul", "ol"):
         for child in elem:
             _walk_block(child, ops, unknown_classes, unhandled_tags,
-                        style="list_item")
+                        style="list_item", policy=policy)
         return
 
     if tag == "li":
         _emit_mixed(elem, ops, unknown_classes, unhandled_tags,
-                    style or "list_item")
+                    style or "list_item", policy)
         return
 
     if tag == "blockquote":
         _emit_mixed(elem, ops, unknown_classes, unhandled_tags,
-                    style or "block_quote")
+                    style or "block_quote", policy)
         return
 
     if tag in ("table", "thead", "tbody", "tfoot", "tr", "dl"):
         # Flatten tabular structure: each cell/definition becomes a
         # paragraph. Structure is lost but content is not.
         for child in elem:
-            _walk_block(child, ops, unknown_classes, unhandled_tags, style)
+            _walk_block(child, ops, unknown_classes, unhandled_tags, style,
+                        policy)
         return
 
     if tag in ("td", "th", "caption", "dt", "dd", "pre", "figcaption"):
-        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style)
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style, policy)
         return
 
     if tag in _CONTAINER_TAGS:
         unknown_classes.extend(_collect_unknown_classes(elem))
-        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style)
+        _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style, policy)
         return
 
     # Anything else is not handled; report it if it holds text so the
@@ -205,7 +347,7 @@ def _walk_block(elem, ops, unknown_classes, unhandled_tags, style=None):
         unhandled_tags.add(tag)
 
 
-def _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style):
+def _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style, policy=None):
     """Emit an element that may be a paragraph leaf or hold nested blocks."""
     if _has_block_children(elem):
         # Direct text before the first block child still needs a home
@@ -213,18 +355,48 @@ def _emit_mixed(elem, ops, unknown_classes, unhandled_tags, style):
             ops.append(StartParagraph(style=style or "body_text"))
             ops.append(AddRun(text=elem.text))
         for child in elem:
-            _walk_block(child, ops, unknown_classes, unhandled_tags, style)
+            _walk_block(child, ops, unknown_classes, unhandled_tags, style,
+                        policy)
     else:
-        _emit_paragraph(elem, ops, style)
+        _emit_paragraph(elem, ops, style, policy)
 
 
-def _emit_paragraph(elem, ops, style=None):
+def _emit_images(elem, ops, policy) -> bool:
+    """Emit AddImage for each illustration in a leaf; report if any was kept.
+
+    Decorative images emit nothing: they are the bullet glyph and the
+    ornament, and a reader gains nothing from a link to a 6 KB square.
+    """
+    kept = False
+    for child in elem.iter():
+        if not isinstance(child.tag, str) or _tag(child) != "img":
+            continue
+        src = child.attrib.get("src", "")
+        if not src or policy.is_decorative(src):
+            continue
+        caption = child.attrib.get("data-bbb-caption", "")
+        relpath = policy.claim(src, caption)
+        if not relpath:
+            continue
+        ops.append(AddImage(src=src, relpath=relpath, caption=caption))
+        kept = True
+    return kept
+
+
+def _emit_paragraph(elem, ops, style=None, policy=None):
     """Emit a leaf element as a single styled paragraph, if it has content."""
     role = _get_role(elem)
+    images_on = bool(policy and policy.enabled)
+
+    if images_on and elem.attrib.get("data-bbb-consumed"):
+        return   # this block is a caption already attached to its image
 
     if _is_scene_break(elem):
         ops.append(AddSceneBreak())
         return
+
+    if images_on and not _is_chapter_number(elem):
+        _emit_images(elem, ops, policy)
 
     # Chapter number image - skip (titles handled by title_resolver)
     if _is_chapter_number(elem) or (_has_only_image(elem) and role is None):
@@ -234,8 +406,23 @@ def _emit_paragraph(elem, ops, style=None):
     if not "".join(r.text for r in runs).strip():
         return
 
+    # A hanging-indent line that opens with a glyph bullet is a list item,
+    # whatever the publisher called the class.
+    if images_on and style is None and role in (None, "body_text"):
+        first = next((c for c in elem.iter()
+                      if isinstance(c.tag, str) and _tag(c) == "img"), None)
+        if first is not None and policy.is_decorative(first.attrib.get("src", "")):
+            style = "list_item"
+
     ops.append(StartParagraph(style=style or role or "body_text"))
     ops.extend(runs)
+
+
+def _looks_like_title(text) -> bool:
+    # Imported here rather than at module scope: title_resolver imports
+    # nothing from the walker, and keeping it that way costs one lookup.
+    from epub2docx.title_resolver import looks_like_title
+    return looks_like_title(text)
 
 
 def _extract_full_text(elem) -> str:

@@ -1,13 +1,21 @@
 """Consumes DocOp objects and writes a python-docx Document."""
 
+import logging
+import os
+
 from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from epub2docx.html_walker import (
-    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak,
+    DocOp, AddHeading, StartParagraph, AddRun, AddSceneBreak, AddImage,
 )
 from typing import List
+
+logger = logging.getLogger(__name__)
+
+# Widest an embedded illustration is allowed to print
+_IMAGE_WIDTH = Inches(5.5)
 
 
 def write_docx(ops: List[DocOp], title: str, output_path: str):
@@ -29,7 +37,7 @@ def write_docx(ops: List[DocOp], title: str, output_path: str):
     heading = doc.add_heading(title, level=1)
     heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    _write_ops(doc, ops)
+    _write_ops(doc, ops, os.path.dirname(os.path.abspath(output_path)))
     doc.save(output_path)
 
 
@@ -45,18 +53,30 @@ def append_to_docx(ops: List[DocOp], output_path: str):
         output_path: Path to the existing .docx file.
     """
     doc = Document(output_path)
-    _write_ops(doc, ops)
+    _write_ops(doc, ops, os.path.dirname(os.path.abspath(output_path)))
     doc.save(output_path)
 
 
-def _write_ops(doc, ops: List[DocOp]):
-    """Apply a list of DocOp operations to an open Document."""
+def _write_ops(doc, ops: List[DocOp], base_dir: str = ""):
+    """Apply a list of DocOp operations to an open Document.
+
+    Args:
+        doc: An open python-docx Document.
+        ops: The walker's op stream.
+        base_dir: Folder the image relpaths resolve against — the same
+            folder the .docx is written into, since the images folder is
+            its sibling.
+    """
     current_para = None
 
     for op in ops:
         if isinstance(op, AddHeading):
             p = doc.add_heading(op.text, level=op.level)
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            current_para = None
+
+        elif isinstance(op, AddImage):
+            _add_image(doc, op, base_dir)
             current_para = None
 
         elif isinstance(op, AddSceneBreak):
@@ -83,6 +103,26 @@ def _write_ops(doc, ops: List[DocOp]):
                     run.font.italic = True
                 if op.bold:
                     run.font.bold = True
+
+
+def _add_image(doc, op: AddImage, base_dir: str):
+    """Embed an illustration, falling back to its caption if it won't load."""
+    path = os.path.join(base_dir, *op.relpath.split("/")) if op.relpath else ""
+    placed = False
+    if path and os.path.exists(path):
+        try:
+            doc.add_picture(path, width=_IMAGE_WIDTH)
+            doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+            placed = True
+        except Exception as e:  # unsupported format, corrupt bytes
+            logger.warning("Could not embed %s: %s", path, e)
+    if op.caption:
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = p.add_run(op.caption if placed else f"[Illustration] {op.caption}")
+        run.font.italic = True
+        run.font.size = Pt(10)
+        p.paragraph_format.space_after = Pt(8)
 
 
 def _new_paragraph(doc, style: str):

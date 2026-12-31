@@ -19,7 +19,17 @@ from epub2docx.constants import (
     LABEL_FILLER_WORDS,
     SPINE_ID_PATTERNS,
     SPINE_ID_PREFIX,
+    CHAPTER_HEADING_PATTERN,
+    CHAPTER_ID_PATTERN,
 )
+
+# Classifications that mark where the book proper begins. Unlabelled
+# chapter-classified items before the first of these (or before the first
+# item the publisher marked as a chapter) are front matter — a jacket blurb,
+# a cast list, a map caption — not "Chapter 1".
+BODY_ANCHOR_CLASSIFICATIONS = {
+    "prologue", "part_divider", "introduction", "foreword", "preface",
+}
 
 
 @dataclass
@@ -86,6 +96,8 @@ def parse_epub(epub_path: str) -> ParsedEpub:
             classification=classification,
             content_bytes=content,
         ))
+
+    _reclassify_leading_matter(spine_items)
 
     return ParsedEpub(
         title=title,
@@ -167,6 +179,18 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
         if re.match(r"^(chapter|ch\.?)\s*\d+", label_lower, re.I):
             return "chapter"
 
+    # No usable label: the page's own heading may say what it is
+    # ("DRAMATIS PERSONAE", "ACKNOWLEDGMENTS", "PROLOGUE").
+    heading = leading_heading(content)
+    if heading:
+        heading_lower = heading.strip().lower()
+        for keywords in (AUTHOR_NOTE_KEYWORDS, FRONT_MATTER_KEYWORDS, BACK_MATTER_KEYWORDS):
+            classification = _match_label_keyword(heading_lower, keywords)
+            if classification:
+                return classification
+        if re.match(r"^part\s+\S+$", heading_lower, re.I):
+            return "part_divider"
+
     # Check content: if it's mostly images with little text, it's likely a divider
     text_content = _extract_text_from_html(content)
     if len(text_content.strip()) < 20:
@@ -181,6 +205,94 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
 
     # Default: treat as a chapter (better to include than skip)
     return "chapter"
+
+
+def is_chapter_item(item: SpineItem, heading: Optional[str]) -> bool:
+    """Is this chapter-classified item marked as a chapter by the publisher?
+
+    A label in the table of contents, a chapter-shaped spine ID (c01) or a
+    chapter-shaped heading at the top of the body ("ONE", "Chapter 12",
+    "Twelve: The Crater") all count. A body with none of those is just
+    text — a Part's contents, or the tail of a file Calibre cut for size.
+    """
+    if item.ncx_label and item.ncx_label.strip():
+        return True
+    if CHAPTER_ID_PATTERN.match(SPINE_ID_PREFIX.sub("", item.item_id)):
+        return True
+    return bool(heading and CHAPTER_HEADING_PATTERN.match(heading.strip()))
+
+
+def _reclassify_leading_matter(spine_items: List[SpineItem]) -> None:
+    """Unlabelled 'chapters' before the book proper begins are front matter.
+
+    The default classification is "chapter" (better to keep text than lose
+    it), which turns a jacket blurb or an unlabelled cast list at the front
+    of the book into "Chapter 1". Anything chapter-classified that sits
+    before the first prologue, Part divider, or publisher-marked chapter is
+    reclassified as front matter instead. A book with no such anchor at all
+    (a single-file dump) is left alone.
+    """
+    anchor = None
+    for i, item in enumerate(spine_items):
+        if item.classification in BODY_ANCHOR_CLASSIFICATIONS:
+            anchor = i
+            break
+        if item.classification == "chapter" and is_chapter_item(
+            item, leading_heading(item.content_bytes)
+        ):
+            anchor = i
+            break
+    if anchor is None:
+        return
+    for item in spine_items[:anchor]:
+        if item.classification == "chapter":
+            item.classification = "front_matter"
+
+
+def element_text(elem) -> str:
+    """All text in an element, whitespace collapsed, with a <br> counting
+    as a space ("DRAMATIS<br/>PERSONAE" is two words, not one)."""
+    parts = []
+
+    def walk(e):
+        if e.text:
+            parts.append(e.text)
+        for child in e:
+            tag = child.tag if isinstance(child.tag, str) else ""
+            if tag.split("}")[-1].lower() == "br":
+                parts.append(" ")
+            else:
+                walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    walk(elem)
+    return " ".join("".join(parts).split())
+
+
+def leading_heading(content: bytes) -> Optional[str]:
+    """Text of the first <h1>-<h3> in a spine item, whitespace collapsed."""
+    tree = _parse_leniently(content)
+    if tree is None:
+        return None
+    for elem in tree.iter():
+        tag = elem.tag if isinstance(elem.tag, str) else ""
+        tag = tag.split("}")[-1].lower()
+        if tag in ("h1", "h2", "h3"):
+            text = element_text(elem)
+            if text:
+                return text
+    return None
+
+
+def _parse_leniently(content: bytes):
+    try:
+        return etree.fromstring(content)
+    except Exception:
+        try:
+            return etree.fromstring(content, etree.HTMLParser())
+        except Exception:
+            return None
 
 
 def _normalize_label(label: str) -> str:

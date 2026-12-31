@@ -16,9 +16,15 @@ def strip_gbs_anchors(root):
     we must merge its tail into the previous sibling's tail (or parent's text
     if there's no previous sibling), otherwise the text gets lost or duplicated.
     """
-    # Find all anchors with GBS-style IDs across all namespaces
+    # Find all anchors with GBS-style IDs across all namespaces.
+    # iter() also yields comments and processing instructions, whose .tag
+    # is a callable rather than a string — a book that ships HTML comments
+    # (an illustrated guide with commented-out tables, say) used to crash
+    # here on the first one.
     anchors = []
     for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
         tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
         if tag == "a" and "id" in elem.attrib:
             aid = elem.attrib["id"]
@@ -46,6 +52,8 @@ def strip_empty_anchors(root):
     """
     anchors = []
     for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
         tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
         if tag == "a" and len(elem) == 0 and not elem.text:
             # Only strip if it has an id but no href (it's a target, not a link)

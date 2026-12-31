@@ -15,13 +15,16 @@ from typing import Optional, Tuple
 
 from lxml import etree
 
-from epub2docx.constants import GENERIC_CHAPTER_PATTERN, USELESS_ALT_TEXT
+from epub2docx.constants import (
+    GENERIC_CHAPTER_PATTERN, USELESS_ALT_TEXT, SENTENCE_END_PATTERN,
+    MAX_TITLE_LENGTH, CHAPTER_HEADING_PATTERN,
+)
 
 logger = logging.getLogger(__name__)
 
 # Try importing OCR dependencies - they're optional
 try:
-    from PIL import Image, ImageFilter
+    from PIL import Image, ImageFilter, ImageOps
     import pytesseract
     OCR_AVAILABLE = True
 except ImportError:
@@ -93,6 +96,113 @@ def resolve_title(
     # Strategy 5: Fallback
     chapter_num = _extract_chapter_number(ncx_label, spine_index)
     return f"Chapter {chapter_num}", "fallback"
+
+
+def looks_like_title(text: Optional[str]) -> bool:
+    """Is this heading a title, or displayed text the publisher set as one?
+
+    Publishers set the odd line of in-world text — a sign, a note, a
+    shouted order — in a heading element for emphasis. Treating those as
+    section titles litters the output with headings like "YOU MUST LEAVE
+    HERE IMMEDIATELY." A phrase that ends the way a sentence ends, or runs
+    longer than a title reasonably runs, is displayed text; anything
+    shaped like a chapter marker is a title whatever its punctuation.
+    """
+    if not text:
+        return False
+    text = " ".join(text.split())
+    if not text or len(text) > MAX_TITLE_LENGTH:
+        return False
+    if CHAPTER_HEADING_PATTERN.match(text.rstrip(". ")):
+        return True
+    return not SENTENCE_END_PATTERN.search(text)
+
+
+def read_image_text(img_bytes: bytes) -> Tuple[Optional[str], float]:
+    """Best-effort OCR of an image that is a picture of words.
+
+    Returns ``(text, mean_confidence)``, or ``(None, 0.0)`` when nothing
+    legible came back. Unlike the chapter-title path this makes no
+    assumptions about a leading chapter number — a section banner is just
+    a phrase.
+
+    Two things matter for this kind of artwork. First, polarity: publisher
+    banners are usually light lettering on a dark plate, and thresholding
+    that the obvious way hands tesseract white-on-black, which it reads as
+    noise. Both polarities are tried and the more confident one wins.
+    Second, the caller should not believe the answer. Stylised display
+    type produces confident nonsense — "THE ALSAKAN CONFLICTS" comes back
+    as "THE ALSAWAN CONFLICTS" at 92% — so the confidence is returned
+    alongside the text and it is the caller's business what to trust.
+    """
+    if not (OCR_AVAILABLE and img_bytes):
+        return None, 0.0
+    try:
+        base = Image.open(io.BytesIO(img_bytes)).convert("L")
+    except Exception as e:
+        logger.warning(f"Could not open image for OCR: {e}")
+        return None, 0.0
+
+    w, h = base.size
+    scale = max(3, 800 // max(w, 1))
+    big = base.resize((w * scale, h * scale), Image.LANCZOS)
+    # Pick the polarity from the plate's own brightness rather than trying
+    # both: a dark banner means light lettering, which has to be inverted
+    # before thresholding or tesseract is handed white-on-black noise.
+    histogram = base.histogram()
+    mean = sum(i * n for i, n in enumerate(histogram)) / max(sum(histogram), 1)
+    if mean < 128:
+        big = ImageOps.invert(big)
+    img = big.point(lambda x: 0 if x < 128 else 255, "1")
+
+    best_text, best_conf = None, 0.0
+    for psm in ("7", "6"):
+        text, conf = _ocr_with_confidence(img, psm)
+        if text and conf > best_conf:
+            best_text, best_conf = text, conf
+        if best_conf >= 90:
+            break
+    if not best_text:
+        return None, 0.0
+
+    best_text = " ".join(best_text.replace("|", " ").split()).strip(" \u2014-_\u00b7\u2022")
+    if not _looks_like_words(best_text):
+        return None, best_conf
+    return best_text, best_conf
+
+
+def _ocr_with_confidence(img, psm: str) -> Tuple[Optional[str], float]:
+    """Run OCR and report the mean per-word confidence tesseract gives."""
+    try:
+        data = pytesseract.image_to_data(
+            img, config=f"--psm {psm}", output_type=pytesseract.Output.DICT
+        )
+    except Exception as e:
+        logger.warning(f"OCR failed: {e}")
+        return None, 0.0
+    words = [
+        (t, float(c)) for t, c in zip(data.get("text", []), data.get("conf", []))
+        if str(t).strip() and float(c) >= 0
+    ]
+    if not words:
+        return None, 0.0
+    return " ".join(t for t, _ in words), sum(c for _, c in words) / len(words)
+
+
+def _looks_like_words(text: str) -> bool:
+    """Reject OCR output that is plainly not a phrase."""
+    if len(text) < 3:
+        return False
+    tokens = text.split()
+    if not tokens or len(tokens) > 14:
+        return False
+    letters = sum(c.isalpha() for c in text)
+    if letters < max(3, len(text) * 0.6):
+        return False
+    if any(len(t) > 24 for t in tokens):
+        return False
+    stubby = sum(1 for t in tokens if len(t) < 3)
+    return stubby <= len(tokens) / 2
 
 
 def _find_text_heading(body) -> Optional[str]:

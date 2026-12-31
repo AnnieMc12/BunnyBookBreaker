@@ -37,8 +37,9 @@ python -m epub2docx --format both --dry-run Books/     # preview, write nothing
 ```
 
 Options: `--format {md,docx,both}`, `--dry-run`, `--no-ocr`,
-`--no-pov-ordinals`, `--delete-original` (moves the EPUB to the trash after
-a clean conversion), `-q`.
+`--no-pov-ordinals`, `--no-images`, `--image-folder NAME`,
+`--trust-ocr-headings`, `--stamp-headings TITLES.json`, `--delete-original`
+(moves the EPUB to the trash after a clean conversion), `-q`.
 
 ## GUI
 
@@ -72,6 +73,58 @@ Daughter") are left alone. Turn this off with `--no-pov-ordinals`.
 Italics and bold survive as `*text*` / `**text**`; block quotes, lists and
 scene breaks (`* * *`) are rendered as such. Chapter-opening drop caps and
 ornament images are folded away.
+
+## Illustrated books
+
+A novel has nothing worth keeping but its words. An illustrated reference
+book is a different animal: the pictures are a large part of the content, and
+the section headings are pictures *of* words. Both are handled.
+
+Every image is counted across the whole book first. An image used several
+times and only a few kilobytes in size is page furniture — the bullet glyph
+in a hanging list, a rule, the ornament at the head of every sidebar — and is
+dropped, except that a glyph leading a line of text marks that line as the
+list item it always was. Everything else is an illustration: it is written
+into one folder beside the chapter files and linked from the markdown at the
+place it appeared.
+
+Illustrations are named from their captions. "A Nebula-class Star Destroyer
+(John Artman)" becomes `ANebulaClassStarDestroyer_JohnArtman.jpg` — the
+parenthesised credit split off after an underscore, acronyms left alone, a
+shouted diagram label title-cased so `AAT ARMORED ASSAULT TANK` is
+`AATArmoredAssaultTank` and not a wall of capitals. An image with no caption
+is named for the section it sits in, numbered. The folder is
+`<Book> images` unless `--image-folder` says otherwise, and
+`IMAGE MANIFEST.json` records every image, its original name, its caption,
+its artist and the chapter file it came from.
+
+### Headings that are pictures
+
+A section heading set as artwork carries its title nowhere in the text, and
+OCR is not good enough to be believed on display lettering — tesseract reads
+THE ALSAKAN CONFLICTS as "THE ALSAWAN CONFLICTS" and is 92% sure of it. A
+wrong heading is worse than a missing one, because nothing downstream can
+tell it is wrong.
+
+So the heading image is extracted like any other and the heading becomes a
+placeholder naming it:
+
+```markdown
+## [HEADING IMAGE: HeadingImage012.jpg]
+```
+
+The section break survives, and the gap is addressable instead of silent.
+`IMAGE MANIFEST.json` lists each one under `unresolved_headings`. Reading
+those pictures is the one step in the whole conversion that needs eyes rather
+than rules, so it happens outside the program: hand back a JSON object of
+`{image filename: heading text}` and
+
+```
+python -m epub2docx --stamp-headings titles.json "Books/The Essential Guide to Warfare"
+```
+
+stamps them in and updates the manifest. Books whose heading images are plain
+type, where OCR does work, can skip all that with `--trust-ocr-headings`.
 
 ## How it decides what a spine item is
 

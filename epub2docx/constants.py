@@ -126,6 +126,10 @@ CSS_CLASS_ROLES = {
 # chapters ("Contents of the Vault", "A Deadly Preface").
 FRONT_MATTER_KEYWORDS = [
     ("table of contents", "toc", False),
+    ("cast of characters", "cast_list", False),
+    ("dramatis personae", "cast_list", False),
+    ("list of characters", "cast_list", False),
+    ("principal characters", "cast_list", False),
     ("about the author", "about_the_author", True),
     ("other books by", "also_by", True),
     ("acknowledgements", "acknowledgments", False),
@@ -223,4 +227,44 @@ MAX_FILENAME_LENGTH = 200
 GENERIC_CHAPTER_PATTERN = re.compile(r"^(chapter|ch\.?)\s*\d+\s*$", re.I)
 
 # Image alt-text values that are useless
+# A heading shaped like a chapter marker: "ONE", "Chapter 12", "XII",
+# "Twelve: The Crater". Used to tell a real chapter from a page that merely
+# opens with a heading ("Three Months Later"), which is a scene marker
+# inside a Part, not a chapter of its own.
+_NUMBER_WORDS = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
+)
+_NUMBER = r"(?:\d+|[ivxlc]+|" + _NUMBER_WORDS + r"(?:[-\s]" + _NUMBER_WORDS + r")?)"
+CHAPTER_HEADING_PATTERN = re.compile(
+    r"^(?:chapter|ch\.?)\s*" + _NUMBER + r"\b|^" + _NUMBER + r"\s*(?:$|[:.\-–—|]\s*\S)",
+    re.I,
+)
+
+# A spine ID the publisher shaped like a chapter: c01, ch_7, chapter12.
+CHAPTER_ID_PATTERN = re.compile(r"^(?:c|ch|chap|chapter)[-_]?\d+", re.I)
+
+# A line that ends the way a sentence ends — displayed text set as a
+# heading ("YOU MUST LEAVE HERE IMMEDIATELY."), not a title.
+SENTENCE_END_PATTERN = re.compile(r"[.…][\'\"”’)]*\s*$")
+
+# Longer than this and it is a paragraph wearing a heading's clothes.
+MAX_TITLE_LENGTH = 80
+
 USELESS_ALT_TEXT = {"image", "img", "cover", ""}
+
+# Classes whose whole subtree is rendering scaffolding, not content. The
+# Kindle-format converters leave a padding div in every text box whose
+# literal text is "This should not be visible" — and it is not, in a
+# reader, but a plain HTML walk picks it up as a paragraph.
+DROPPED_CLASSES = {"kf8textboxpadding", "kindle-padding", "hide", "hidden"}
+
+# Class-name patterns for roles no fixed list can keep up with. Publishers
+# invent a new name for a sidebar in every book (textbox, textbox1,
+# textboxGreen, sidebar-body …) but they all mean the same thing: this is
+# set off from the running text.
+CLASS_PATTERN_ROLES = (
+    (re.compile(r"(^|[-_])fig(ure)?cap|caption", re.I), "caption"),
+    (re.compile(r"textbox|sidebar|side-bar|pull-?quote", re.I), "block_quote"),
+)

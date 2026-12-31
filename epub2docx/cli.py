@@ -11,6 +11,7 @@ import warnings
 from pathlib import Path
 
 from epub2docx.converter import convert_single_epub, find_epubs, OUTPUT_FORMATS
+from epub2docx.heading_stamp import load_titles, stamp_headings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,7 +21,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "paths", nargs="+",
-        help=".epub files and/or folders (folders are searched recursively)",
+        help=".epub files and/or folders (folders are searched recursively); "
+             "with --stamp-headings, converted book folders instead",
     )
     parser.add_argument(
         "--format", choices=OUTPUT_FORMATS, default="md",
@@ -39,6 +41,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="don't number recurring chapter titles (Bran I, Bran II …)",
     )
     parser.add_argument(
+        "--no-images", action="store_true",
+        help="don't keep the book's illustrations (they are kept by default, "
+             "written to a folder beside the chapter files and named from "
+             "their captions)",
+    )
+    parser.add_argument(
+        "--image-folder", metavar="NAME",
+        help="name for that folder (default: \"<Book> images\")",
+    )
+    parser.add_argument(
+        "--trust-ocr-headings", action="store_true",
+        help="stamp tesseract's reading straight into headings that exist "
+             "only as artwork. Off by default: on stylised lettering OCR "
+             "returns confident nonsense, so the words are left as a "
+             "placeholder for something that can actually look at the image",
+    )
+    parser.add_argument(
+        "--stamp-headings", metavar="TITLES.json",
+        help="don't convert anything; fill the heading placeholders in the "
+             "already-converted book folders named by PATHS, using a JSON "
+             "object of {image filename: heading text}",
+    )
+    parser.add_argument(
         "--delete-original", action="store_true",
         help="move each EPUB to the trash after a clean conversion",
     )
@@ -54,6 +79,9 @@ def main(argv=None) -> int:
 
     # ebooklib warns about a future default on every open; not useful here
     warnings.filterwarnings("ignore", module="ebooklib")
+
+    if args.stamp_headings:
+        return _stamp(args)
 
     epubs = []
     for raw in args.paths:
@@ -80,6 +108,9 @@ def main(argv=None) -> int:
             dry_run=args.dry_run,
             output_format=args.format,
             pov_ordinals=not args.no_pov_ordinals,
+            extract_images=not args.no_images,
+            image_folder=args.image_folder,
+            trust_ocr_headings=args.trust_ocr_headings,
             on_progress=progress,
         )
         succeeded += bool(ok)
@@ -87,6 +118,30 @@ def main(argv=None) -> int:
     print(f"Done: {succeeded}/{len(epubs)} succeeded."
           + (" (dry run — nothing written)" if args.dry_run else ""))
     return 0 if succeeded == len(epubs) else 1
+
+
+def _stamp(args) -> int:
+    """Fill heading placeholders in already-converted book folders."""
+    try:
+        titles = load_titles(args.stamp_headings)
+    except Exception as e:
+        print(f"Could not read {args.stamp_headings}: {e}", file=sys.stderr)
+        return 2
+
+    problems = 0
+    for raw in args.paths:
+        folder = Path(raw)
+        if not folder.is_dir():
+            print(f"Skipping {raw}: not a converted book folder", file=sys.stderr)
+            problems += 1
+            continue
+        stamped, missing = stamp_headings(str(folder), titles)
+        print(f"{folder.name}: {stamped} heading(s) filled in"
+              + (f", {len(missing)} still without a title" if missing else ""))
+        for name in missing:
+            print(f"    still unread: {name}")
+        problems += bool(missing)
+    return 0 if not problems else 1
 
 
 if __name__ == "__main__":
