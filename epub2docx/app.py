@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject
-from PyQt6.QtGui import QFont, QPixmap
+from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -70,7 +70,7 @@ BUNNY_IMAGES = {
     "yawn": PICS_DIR / "yawnbun.png",
 }
 
-BUNNY_IMG_HEIGHT = 150
+BUNNY_IMG_HEIGHT = 140
 
 IDLE_MESSAGES = [
     "Hop hop! Ready to break some books!",
@@ -112,14 +112,25 @@ class ConverterSignals(QObject):
     batch_done = pyqtSignal(int, int, int, bool)  # total, succeeded, failed, cancelled
 
 
+def _on_background(pixmap: QPixmap) -> QPixmap:
+    """Melt a picture's white background into the window's pink."""
+    blended = QPixmap(pixmap.size())
+    blended.fill(QColor(COLORS["bg"]))
+    painter = QPainter(blended)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return blended
+
+
 # ── Main Window ──────────────────────────────────────────────────────
 
 class BunnyBookBreakerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Bunny Book Breaker")
-        self.resize(600, 750)
-        self.setMinimumSize(500, 650)
+        self.resize(620, 860)
+        self.setMinimumSize(520, 760)
 
         self._signals = ConverterSignals()
         self._signals.log_message.connect(self._on_log)
@@ -137,9 +148,9 @@ class BunnyBookBreakerWindow(QMainWindow):
         for state, path in BUNNY_IMAGES.items():
             pixmap = QPixmap(str(path))
             if not pixmap.isNull():
-                self._bunny_pixmaps[state] = pixmap.scaledToHeight(
+                self._bunny_pixmaps[state] = _on_background(pixmap.scaledToHeight(
                     BUNNY_IMG_HEIGHT, Qt.TransformationMode.SmoothTransformation
-                )
+                ))
 
         self._build_ui()
         self._apply_theme()
@@ -185,6 +196,7 @@ class BunnyBookBreakerWindow(QMainWindow):
 
         # ── Separator ──
         sep = QFrame()
+        sep.setObjectName("separator")
         sep.setFrameShape(QFrame.Shape.HLine)
         sep.setFixedHeight(2)
         layout.addWidget(sep)
@@ -209,7 +221,7 @@ class BunnyBookBreakerWindow(QMainWindow):
 
         browse_btn = QPushButton("Browse...")
         browse_btn.setProperty("class", "accent-btn")
-        browse_btn.setFixedWidth(90)
+        browse_btn.setFixedWidth(110)
         browse_btn.clicked.connect(self._browse)
         folder_row.addWidget(browse_btn)
 
@@ -347,7 +359,7 @@ class BunnyBookBreakerWindow(QMainWindow):
                 font-style: italic;
             }}
             QLabel[class="cute-message"] {{
-                color: {COLORS['accent']};
+                color: {COLORS['text_light']};
             }}
             QLabel[class="footer"] {{
                 color: {COLORS['accent']};
@@ -363,7 +375,7 @@ class BunnyBookBreakerWindow(QMainWindow):
                 border-radius: 8px;
             }}
 
-            QFrame {{
+            QFrame#separator {{
                 background-color: {COLORS['accent']};
                 border: none;
             }}
@@ -455,6 +467,7 @@ class BunnyBookBreakerWindow(QMainWindow):
             }}
 
             QCheckBox {{
+                background: transparent;
                 color: {COLORS['text']};
                 spacing: 6px;
             }}
