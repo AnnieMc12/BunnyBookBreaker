@@ -15,6 +15,9 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 MARK = "data-bbb-style"     # "i", "b", "ib", or "" for neither
 
+# "T", or "\u201cT": all there is in a drop cap
+ONE_LETTER = re.compile(r"^\s*[\"'\u201c\u2018]?[^\W\d_]\s*$")
+
 _BLOCKS = {"body", "div", "section", "article", "aside", "main", "header",
            "footer", "figure", "figcaption", "center", "p", "ul", "ol", "li",
            "blockquote", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
@@ -186,6 +189,8 @@ def mark_styles(body, rules: List[Rule]) -> None:
         own = _own_look(elem, candidates(elem))
         now = (plain[0] if own.italic is None else own.italic,
                plain[1] if own.bold is None else own.bold)
+        if now[1] and not plain[1] and ONE_LETTER.match("".join(elem.itertext())):
+            now = (now[0], False)       # a drop cap, not a stressed "I" or "A"
         # A block starts a paragraph afresh, so it has to say what it inherits
         if now != plain or (tag in _BLOCKS and any(now)):
             elem.set(MARK, "i" * now[0] + "b" * now[1])

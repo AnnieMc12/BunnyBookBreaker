@@ -72,8 +72,12 @@ class TestStylesheets(BookTest):
 
     def test_a_styled_drop_cap_is_still_one_word(self):
         text = self.convert_styled(
-            '<p><span class="dc">T</span>HE NIGHT was cold.</p>', ".dc { font-weight: bold }")
-        self.assertIn("THE NIGHT was cold.", text)
+            '<p><span class="dc">T</span>HE NIGHT was cold.</p>'
+            '<p><span class="dc">\u201cI</span> know.</p><p>A<b>CKNOWLEDGMENTS</b></p>',
+            ".dc { font-weight: bold }")
+        self.assertIn("\nTHE NIGHT was cold.", text)
+        self.assertIn("\n\u201cI know.", text)
+        self.assertIn("**ACKNOWLEDGMENTS**", text)
 
     def test_selectors(self):
         body = etree.fromstring(

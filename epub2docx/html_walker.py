@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Set
 
-from epub2docx.styles import MARK
+from epub2docx.styles import MARK, ONE_LETTER
 from epub2docx.constants import (
     CSS_CLASS_ROLES, CLASS_PATTERN_ROLES, DROPPED_CLASSES,
 )
@@ -546,18 +546,13 @@ def _styled_runs(elem, italic=False, bold=False) -> List[AddRun]:
 
 
 def _plain_drop_cap(runs: List[AddRun]):
-    """Turn a formatted drop cap back into the first letter of its word."""
-    # Publishers wrap a chapter's first letter in
-    # <strong>/<big>/<span> ("<strong>T</strong>hey traveled…"), which would
-    # otherwise come out as a bold "T" glued to "hey". If the opening run is
-    # one formatted letter and the next run continues the same word, strip
-    # the formatting so the word reads as one plain run.
-    if len(runs) >= 2:
-        first, second = runs[0], runs[1]
-        letter = first.text.strip()
-        if (
-            len(letter) == 1 and letter.isalpha()
-            and (first.bold or first.italic)
-            and second.text[:1].isalpha()
-        ):
-            runs[0] = AddRun(text=first.text, bold=False, italic=False)
+    """Turn a formatted drop cap back into the first letter of its word.
+
+    Publishers wrap a chapter's first letter in <strong>, <big> or a styled
+    <span> ("<strong>T</strong>hey traveled..."), which would otherwise come
+    out as a bold "T" glued to "hey". The letter takes the look of whatever
+    it's joined to.
+    """
+    if (len(runs) >= 2 and ONE_LETTER.match(runs[0].text)
+            and runs[1].text[:1].isalpha()):
+        runs[0] = AddRun(text=runs[0].text, bold=runs[1].bold, italic=runs[1].italic)

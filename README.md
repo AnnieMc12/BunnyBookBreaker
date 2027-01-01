@@ -16,7 +16,8 @@ per chapter plus the front and back matter that is worth keeping (dedication,
 prologue, epilogue, appendices, acknowledgments, author's notes). Covers,
 title pages, copyright pages, tables of contents, ad cards and "praise for"
 pages are skipped. A `CONVERSION NOTES.txt` in each folder lists every file
-written, everything skipped, and anything the converter was unsure about.
+written, everything skipped, and anything the converter was unsure about. If
+more than a tenth of a book was skipped, it says so loudly.
 
 ## Install
 
@@ -74,7 +75,8 @@ Bran, Catelyn, Bran, …) recurring titles are numbered the way readers refer
 to them: Bran I, Bran II, Catelyn I. One-off titles ("The Kraken's
 Daughter") are left alone. Turn this off with `--no-pov-ordinals`.
 
-Italics and bold survive as `*text*` / `**text**`; block quotes, lists and
+Italics and bold survive as `*text*` / `**text**`, including the ones a
+publisher only set in the stylesheet; block quotes, lists and
 scene breaks (`* * *`) are rendered as such. Chapter-opening drop caps and
 ornament images are folded away.
 
@@ -101,6 +103,9 @@ is named for the section it sits in, numbered. The folder is
 `<Book> images` unless `--image-folder` says otherwise, and
 `IMAGE MANIFEST.json` records every image, its original name, its caption,
 its artist and the chapter file it came from.
+
+Maps, plates and timelines often have a page to themselves, outside any
+chapter. Those are gathered into a last file called `Maps and Pictures`.
 
 ### Headings that are pictures
 
@@ -136,13 +141,16 @@ Each item in the EPUB's spine is classified from, in order: an author's-note
 label ("A Note on Chronology"), its spine ID (`prl`, `c01`, `app2`, `ack` —
 publisher prefixes like `b02-` are ignored), its table-of-contents label
 (exact keyword matches only; "Contents of the Vault" is a chapter), and
-finally its size (near-empty items are dividers). The first TOC entry that
+finally its size (near-empty items are dividers). A page that would be skipped
+for its name alone is kept if it's far too long to be what it's called: a
+"Part One" or "Title Page" with a chapter in it is a chapter. The first TOC entry that
 points at a file names it — nested entries pointing at anchors inside the
 same file do not overwrite the parent.
 
 Old single-file Calibre conversions with no chapter structure get split by
-textual heuristics (chapter numbers counting upwards, ALL-CAPS openings,
-headings, horizontal rules). A book the
+textual heuristics (chapter numbers counting upwards, headings, ALL-CAPS
+openings, horizontal rules). Anything before the first chapter goes in a
+`Front Matter` file. A book the
 publisher already split one chapter per file never goes through that path.
 
 ## Tests
