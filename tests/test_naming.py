@@ -79,7 +79,8 @@ class TestNcxFirstWins(unittest.TestCase):
                 L("THE OLD DYNASTY", "app.htm#rh9"),
             ]),
         ]
-        labels = _build_ncx_labels(self._Book(toc))
+        labels, second = _build_ncx_labels(self._Book(toc))
+        self.assertEqual(second, {"app.htm": "HOUSE STARK"})
         self.assertEqual(labels["app.htm"], "APPENDIX")
         self.assertEqual(labels["c01.htm"], "BRAN")
 

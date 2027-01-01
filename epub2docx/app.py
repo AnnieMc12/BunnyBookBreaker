@@ -67,10 +67,21 @@ BUNNY_IMAGES = {
     "error": PICS_DIR / "madbun.png",
     "shock": PICS_DIR / "shockbun.png",
     "sleepy": PICS_DIR / "sleepbun.png",
+    "speak": PICS_DIR / "speakbun.png",
     "yawn": PICS_DIR / "yawnbun.png",
 }
 
 BUNNY_IMG_HEIGHT = 140
+
+# How long the bunny waits before settling down, and before nodding off
+SETTLE_MS = 8_000
+NAP_MS = 120_000
+
+SLEEPY_MESSAGES = [
+    "*zzz* ...chapter... nom... *zzz*",
+    "*dreaming of a well-formed table of contents*",
+    "Shhh. The bunny is napping.",
+]
 
 IDLE_MESSAGES = [
     "Hop hop! Ready to break some books!",
@@ -154,7 +165,14 @@ class BunnyBookBreakerWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme()
+        # One timer at a time: whatever the bunny does next cancels the last
+        # thing it was going to do.
+        self._bunny_timer = QTimer(self)
+        self._bunny_timer.setSingleShot(True)
+        self._bunny_next = None
+        self._bunny_timer.timeout.connect(self._bunny_due)
         self._set_idle()
+        self._set_bunny_image("speak")
 
     def _build_ui(self):
         central = QWidget()
@@ -510,10 +528,25 @@ class BunnyBookBreakerWindow(QMainWindow):
         else:
             self._bunny_label.setText(f"[{state}]")
 
+    def _later(self, milliseconds: int, action):
+        self._bunny_next = action
+        self._bunny_timer.start(milliseconds)
+
+    def _bunny_due(self):
+        if self._bunny_next and not self._running:
+            self._bunny_next()
+
     def _set_idle(self):
+        if self._running:
+            return
         self._set_bunny_image("idle")
         self._message_label.setText(random.choice(IDLE_MESSAGES))
         self._progress_label.setText("")
+        self._later(NAP_MS, self._nap)
+
+    def _nap(self):
+        self._set_bunny_image("sleepy")
+        self._message_label.setText(random.choice(SLEEPY_MESSAGES))
 
     # ── Folder Browse ─────────────────────────────────────────────────
 
@@ -529,7 +562,8 @@ class BunnyBookBreakerWindow(QMainWindow):
                 self._message_label.setText(
                     f"*sniff sniff* Found {count} book{'s' if count != 1 else ''}!"
                 )
-                self._set_bunny_image("shock" if count > 10 else "idle")
+                self._set_bunny_image("shock" if count > 10 else "speak")
+                self._later(NAP_MS, self._nap)
             else:
                 self._message_label.setText("No EPUBs found in that burrow...")
                 self._set_bunny_image("yawn")
@@ -541,7 +575,7 @@ class BunnyBookBreakerWindow(QMainWindow):
             self._cancel_event.set()
             self._start_btn.setText("Cancelling...")
             self._start_btn.setEnabled(False)
-            self._message_label.setText("*flattens ears* Stopping after this book...")
+            self._message_label.setText("*flattens ears* Stopping...")
             return
 
         folder = self._folder_input.text().strip()
@@ -550,7 +584,7 @@ class BunnyBookBreakerWindow(QMainWindow):
             self._message_label.setText(random.choice(ERROR_MESSAGES))
             self._progress_label.setText("Please select a valid folder first!")
             self._progress_label.setStyleSheet(f"color: {COLORS['error_text']};")
-            QTimer.singleShot(3000, self._set_idle)
+            self._later(3000, self._set_idle)
             return
 
         epubs = find_epubs(folder)
@@ -560,6 +594,7 @@ class BunnyBookBreakerWindow(QMainWindow):
             return
 
         self._running = True
+        self._bunny_timer.stop()
         self._cancel_event.clear()
         self._total_books = len(epubs)
         self._start_btn.setText("Cancel")
@@ -657,6 +692,9 @@ class BunnyBookBreakerWindow(QMainWindow):
         elif failed == 0:
             self._set_bunny_image("happy")
             self._message_label.setText(random.choice(SUCCESS_MESSAGES))
+        elif not succeeded:
+            self._set_bunny_image("error")
+            self._message_label.setText(random.choice(ERROR_MESSAGES))
         else:
             self._set_bunny_image("shock")
             self._message_label.setText(
@@ -671,7 +709,7 @@ class BunnyBookBreakerWindow(QMainWindow):
         self._progress_label.setText(status)
         self._progress_label.setStyleSheet(f"color: {COLORS['success_text']};")
 
-        QTimer.singleShot(8000, self._set_idle)
+        self._later(SETTLE_MS, self._set_idle)
 
     def closeEvent(self, event):
         # Ask the worker to stop and give it a moment, so we don't tear

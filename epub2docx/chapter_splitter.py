@@ -9,9 +9,9 @@ can process each chapter individually.
 Detection strategies (checked in order):
 0. Chapter numbers standing alone on a line ("7", "Seven", "VII",
    "Chapter 7"), counting upwards.
-1. ALL-CAPS opening words — a common print convention where each chapter's
+1. Heading tags (h1-h3) containing chapter-like text.
+2. ALL-CAPS opening words — a common print convention where each chapter's
    first paragraph begins with two or more words in uppercase.
-2. Heading tags (h1-h3) containing chapter-like text.
 3. Horizontal rules used as chapter dividers.
 """
 
@@ -154,6 +154,26 @@ def _detect_numbered_breaks(blocks: list) -> List[int]:
     return chain[::-1]
 
 
+def opens_in_capitals(text: str) -> bool:
+    """Does a paragraph open the way a printed chapter does: "JAINA PAID
+    ATTENTION to her uncle"?
+
+    One capitalised word is no evidence. It's a droid (HC-100), a ship (TIE
+    fighters) or a noise (CLICK!!), and books are full of those.
+    """
+    if len(text) <= 30:
+        return False
+    capitals, longest = 0, 0
+    for word in text.split()[:12]:
+        letters = [c for c in word if c.isalpha()]
+        if not letters or not all(c.isupper() for c in letters):
+            break
+        capitals, longest = capitals + 1, max(longest, len(letters))
+        if word[-1] in ".!?":
+            break       # a shout, not an opening
+    return capitals >= 2 and longest >= 2
+
+
 def _detect_allcaps_breaks(blocks: list) -> List[int]:
     """Detect chapter breaks using the ALL-CAPS first-words convention.
 
@@ -161,18 +181,12 @@ def _detect_allcaps_breaks(blocks: list) -> List[int]:
     2-3 words of each chapter's opening paragraph. This is distinct from
     scene-break conventions and is usually consistent throughout a book.
     """
-    # Pattern: paragraph starts with at least one word of 2+ uppercase letters
-    # followed by more text. The word must be purely alphabetic uppercase
-    # (not numbers, not abbreviations like "DNA").
-    caps_pattern = re.compile(r'^[A-Z]{2,}\b')
-
-    # First pass: find all paragraphs matching the pattern
     candidates = []
     for i, elem in enumerate(blocks):
         if _tag(elem) != "p":
             continue
         text = _get_text(elem)
-        if text and caps_pattern.match(text) and len(text) > 30:
+        if opens_in_capitals(text):
             candidates.append(i)
 
     return candidates
@@ -280,19 +294,19 @@ def detect_chapters(
     if len(breaks) >= MIN_CHAPTER_BREAKS:
         return _ensure_start(breaks, blocks, "numbered", is_first_content), "numbered"
 
-    # Strategy 1: ALL-CAPS openings
-    breaks = _detect_allcaps_breaks(blocks)
-    if len(breaks) >= MIN_CHAPTER_BREAKS:
-        validated = _validate_breaks(breaks, total)
-        if len(validated) >= MIN_CHAPTER_BREAKS:
-            return _ensure_start(validated, blocks, "allcaps", is_first_content), "allcaps"
-
-    # Strategy 2: Heading tags
+    # Strategy 1: Heading tags
     breaks = _detect_heading_breaks(blocks)
     if len(breaks) >= MIN_CHAPTER_BREAKS:
         validated = _validate_breaks(breaks, total)
         if len(validated) >= MIN_CHAPTER_BREAKS:
             return _ensure_start(validated, blocks, "headings", is_first_content), "headings"
+
+    # Strategy 2: ALL-CAPS openings
+    breaks = _detect_allcaps_breaks(blocks)
+    if len(breaks) >= MIN_CHAPTER_BREAKS:
+        validated = _validate_breaks(breaks, total)
+        if len(validated) >= MIN_CHAPTER_BREAKS:
+            return _ensure_start(validated, blocks, "allcaps", is_first_content), "allcaps"
 
     # Strategy 3: Horizontal rules (only if sparse)
     breaks = _detect_hr_breaks(blocks)
@@ -330,6 +344,12 @@ def _ensure_start(
 
     gap = breaks[0]  # Number of blocks before first detected break
 
+    # When the printed numbers start at 1, whatever comes before isn't a
+    # chapter. It goes in a file of its own.
+    if strategy == "numbered" and parse_chapter_marker(
+            _get_text(blocks[breaks[0]]))[0] == 1:
+        return breaks
+
     if is_first_content and gap >= MIN_PARAGRAPHS_PER_CHAPTER:
         # This is the first content in the book and there's enough
         # material before the first marker to be a real chapter.
@@ -343,11 +363,7 @@ def _ensure_start(
         first_matches = False
 
         if strategy == "allcaps":
-            first_matches = bool(
-                first_text
-                and re.match(r'^[A-Z]{2,}\b', first_text)
-                and len(first_text) > 30
-            )
+            first_matches = opens_in_capitals(first_text)
         elif strategy == "headings":
             first_matches = (
                 _tag(blocks[0]) in ("h1", "h2", "h3") if blocks else False

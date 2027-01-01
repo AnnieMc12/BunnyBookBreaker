@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Set
 
+from epub2docx.styles import MARK
 from epub2docx.constants import (
     CSS_CLASS_ROLES, CLASS_PATTERN_ROLES, DROPPED_CLASSES,
 )
@@ -373,6 +374,7 @@ def _walk_children(elem, ops, unknown_classes, unhandled_tags, style, policy):
     as one paragraph, so it is gathered into one here.
     """
     loose: List[AddRun] = []
+    italic, bold = _look(elem)
 
     def flush():
         if "".join(r.text for r in loose).strip():
@@ -381,7 +383,7 @@ def _walk_children(elem, ops, unknown_classes, unhandled_tags, style, policy):
         loose.clear()
 
     if elem.text:
-        loose.append(AddRun(text=_prose(elem.text)))
+        loose.append(AddRun(text=_prose(elem.text), italic=italic, bold=bold))
     for child in elem:
         tag = _tag(child)
         if tag == "br":
@@ -392,13 +394,13 @@ def _walk_children(elem, ops, unknown_classes, unhandled_tags, style, policy):
               and not _has_block_children(child)
               and not any(_tag(c) == "img" for c in child.iter())):
             unknown_classes.extend(_collect_unknown_classes(child))
-            loose.extend(_styled_runs(child))
+            loose.extend(_styled_runs(child, italic, bold))
         elif tag:
             flush()
             _walk_block(child, ops, unknown_classes, unhandled_tags, style,
                         policy)
         if child.tail:
-            loose.append(AddRun(text=_prose(child.tail)))
+            loose.append(AddRun(text=_prose(child.tail), italic=italic, bold=bold))
     flush()
 
 
@@ -502,24 +504,27 @@ def _prose(text: str) -> str:
     return " " if text == "\n" else text
 
 
-def _styled_runs(elem) -> List[AddRun]:
+def _look(elem, italic=False, bold=False):
+    """Is this element's text italic, is it bold? Given what's around it.
+
+    A mark left from the stylesheet settles it; otherwise the tag decides.
+    """
+    mark = elem.get(MARK)
+    if mark is not None:
+        return "i" in mark, "b" in mark
+    tag = _tag(elem)
+    return italic or tag in ("em", "i"), bold or tag in ("b", "strong")
+
+
+def _styled_runs(elem, italic=False, bold=False) -> List[AddRun]:
     """An element's text as runs, each knowing if it is italic or bold."""
     runs: List[AddRun] = []
 
-    def _walk(node, italic=False, bold=False):
-        tag = _tag(node)
-
-        # Update formatting context
-        node_italic = italic
-        node_bold = bold
-        if tag in ("em", "i"):
-            node_italic = True
-        if tag in ("b", "strong"):
-            node_bold = True
-
-        # This node's direct text (a comment's text is nobody's prose)
-        if not tag:
+    def _walk(node, italic, bold):
+        # A comment's text is nobody's prose
+        if not _tag(node):
             return
+        node_italic, node_bold = _look(node, italic, bold)
         if node.text:
             runs.append(AddRun(text=_prose(node.text), italic=node_italic, bold=node_bold))
 
@@ -536,7 +541,7 @@ def _styled_runs(elem) -> List[AddRun]:
             if child.tail:
                 runs.append(AddRun(text=_prose(child.tail), italic=node_italic, bold=node_bold))
 
-    _walk(elem)
+    _walk(elem, italic, bold)
     return runs
 
 
@@ -553,6 +558,6 @@ def _plain_drop_cap(runs: List[AddRun]):
         if (
             len(letter) == 1 and letter.isalpha()
             and (first.bold or first.italic)
-            and second.text[:1].isalpha() and second.text[:1].islower()
+            and second.text[:1].isalpha()
         ):
             runs[0] = AddRun(text=first.text, bold=False, italic=False)

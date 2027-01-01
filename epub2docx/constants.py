@@ -237,10 +237,15 @@ _NUMBER_WORDS = (
     r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
 )
 _NUMBER = r"(?:\d+|[ivxlc]+|" + _NUMBER_WORDS + r"(?:[-\s]" + _NUMBER_WORDS + r")?)"
+_ORDINAL = (r"(?:" + _NUMBER + r"|first|second|third|fourth|fifth|sixth|"
+            r"seventh|eighth|ninth|tenth|last)")
 CHAPTER_HEADING_PATTERN = re.compile(
     r"^(?:chapter|ch\.?)\s*" + _NUMBER + r"\b|^" + _NUMBER + r"\s*(?:$|[:.\-–—|]\s*\S)",
     re.I,
 )
+
+# "Part One", "Part II: The Fall" — not "Part of the Problem".
+PART_HEADING_PATTERN = re.compile(r"^part\s+(?:the\s+)?" + _ORDINAL + r"\b", re.I)
 
 # A spine ID the publisher shaped like a chapter: c01, ch_7, chapter12.
 CHAPTER_ID_PATTERN = re.compile(r"^(?:c|ch|chap|chapter)[-_]?\d+", re.I)

@@ -11,11 +11,11 @@ from lxml import etree
 
 from epub2docx.epub_parser import (
     parse_epub, SpineItem, _extract_text_from_html, is_chapter_item,
-    leading_heading,
+    leading_heading, PART_PAGE_MAX_WORDS,
 )
 from epub2docx.sanitizers import sanitize_html
 from epub2docx.html_walker import (
-    walk_body, AddHeading, StartParagraph, AddRun, ImagePolicy,
+    walk_body, AddHeading, AddImage, StartParagraph, AddRun, ImagePolicy,
 )
 from epub2docx.image_extractor import (
     ImageLibrary, survey_images, lookup_image, write_manifest,
@@ -76,6 +76,15 @@ WINDOWS_PATH_MAX = 255
 # ("APPENDIX", "WESTEROS", the teaser page before an excerpt): nothing worth
 # a file of its own, but its label names the items that follow it.
 DIVIDER_MAX_WORDS = 60
+
+# Skipping more of a book's words than this is worth a warning.
+SKIPPED_SHARE_WARNING = 0.10
+
+# Pages that are only a picture (maps, plates, timelines) have no chapter to
+# go in, so their pictures are gathered into one file at the end. Smaller
+# than this, in bytes, and it's an ornament or the publisher's logo.
+PICTURE_MIN_BYTES = 12_000
+PICTURES_TITLE = "Maps and Pictures"
 
 # A book with at least this many chapter-classified spine items is already
 # split one-chapter-per-file by the publisher. The in-file chapter
@@ -578,6 +587,14 @@ def convert_single_epub(
     # inside it are appended to that file, which is how such a book reads:
     # stitched-together novellas, not numbered chapters.
     part_book = bool(part_dividers) and not marked_chapters
+    if not part_book:
+        # Otherwise a Part's page is skipped, which is only right if the
+        # Part's name is all there is on it.
+        for it in part_dividers:
+            if words_by_id[it.item_id] > PART_PAGE_MAX_WORDS:
+                it.classification = "chapter"
+        chapter_items = [it for it in parsed.spine_items
+                         if it.classification == "chapter"]
     prechaptered = part_book or len(chapter_items) >= PRECHAPTERED_MIN_ITEMS
 
     stem_counts = Counter(
@@ -831,7 +848,34 @@ def convert_single_epub(
             # This happens when the EPUB splits mid-chapter across HTML
             # files — the tail of the previous chapter ends up here.
             orphan = extract_orphaned_content(body, break_indices)
-            if orphan is not None and last_chapter_base is not None:
+            if orphan is not None and last_chapter_base is None:
+                # Nothing came before this, so it's the book's own opening:
+                # a dedication, an epigraph, a prologue.
+                ops, _, _, mark, pending = walk_with_images(
+                    orphan.elements, "Front Matter")
+                if ops:
+                    out_base = os.path.join(output_dir, next_filename("Front Matter"))
+                    filename = os.path.basename(out_base) + _format_names(output_format)
+                    finish_item(mark, pending, os.path.basename(out_base) + ".md")
+                    notes.add_issue(
+                        f"{item.item_id}: {orphan.paragraph_count} paragraph(s) "
+                        f"before the first chapter kept as '{filename}'.")
+                    try:
+                        if dry_run:
+                            notes.add_file(filename)
+                            log(f"  Would create: {filename}")
+                        else:
+                            for name in _write_output(
+                                    ops, "Front Matter", book_title, "Front Matter",
+                                    out_base, output_format):
+                                notes.add_file(name)
+                            log(f"  Created: {filename}")
+                        file_counter += 1
+                    except Exception as e:
+                        notes.add_issue(f"Failed to write {filename}: {e}")
+                        log(f"  ERROR writing {filename}: {e}")
+                        hard_failures += 1
+            elif orphan is not None:
                 orphan_ops, _, _, o_mark, o_pending = walk_with_images(
                     orphan.elements, os.path.basename(last_chapter_base))
                 if orphan_ops:
@@ -1074,6 +1118,67 @@ def convert_single_epub(
             log(f"  ERROR writing {filename}: {e}")
             hard_failures += 1
 
+    # ── Pictures that had a page to themselves ───────────────────────
+    if library and file_counter:
+        ops = []
+        mark = len(library.refs)
+        for index, item in enumerate(parsed.spine_items):
+            if item.classification != "image_only" or index == 0:
+                continue     # the first page is the cover
+            tree = _parse_html(item.content_bytes)
+            if tree is None:
+                continue
+            label = smart_title_case((item.ncx_label or "").strip())
+            found = []
+            for img in _find_body(tree).iter():
+                src = img.get("src", "") if _tag(img) == "img" else ""
+                data = lookup_image(src, parsed.images)
+                if (not data or len(data) < PICTURE_MIN_BYTES
+                        or library.is_decorative(src)
+                        or os.path.basename(src) in library.refs):
+                    continue
+                relpath = library.register(src, label=label or "Picture")
+                found.append(AddImage(src=src, relpath=relpath))
+            if found and label:
+                ops.append(AddHeading(text=label, level=1))
+            ops += found
+        if ops:
+            count = sum(isinstance(op, AddImage) for op in ops)
+            out_base = os.path.join(output_dir, next_filename(PICTURES_TITLE))
+            filename = os.path.basename(out_base) + _format_names(output_format)
+            library.assign_origin(mark, os.path.basename(out_base) + ".md")
+            notes.add_issue(f"{count} picture(s) that had a page to themselves "
+                            f"are in '{filename}'.")
+            try:
+                if dry_run:
+                    notes.add_file(filename)
+                    log(f"  Would create: {filename}")
+                else:
+                    for name in _write_output(ops, PICTURES_TITLE, book_title,
+                                              PICTURES_TITLE, out_base, output_format):
+                        notes.add_file(name)
+                    log(f"  Created: {filename}")
+                file_counter += 1
+            except Exception as e:
+                notes.add_issue(f"Failed to write {filename}: {e}")
+                log(f"  ERROR writing {filename}: {e}")
+                hard_failures += 1
+
+    # ── Did the book come through? ───────────────────────────────────
+    total_words = sum(words_by_id.values())
+    skipped_words = sum(words_by_id[it.item_id] for it in parsed.spine_items
+                        if it.classification in SKIP_CLASSIFICATIONS
+                        and not (part_book and it.classification == "part_divider"))
+    if not file_counter:
+        log("  PROBLEM: nothing in this book could be converted.")
+        notes.add_issue("Nothing was converted: no page looked like part of the book.")
+        hard_failures += 1
+    elif skipped_words > total_words * SKIPPED_SHARE_WARNING:
+        share = f"{100 * skipped_words / total_words:.0f}%"
+        log(f"  CHECK THIS ONE: {share} of the book's words were skipped.")
+        notes.add_issue(f"{share} of the book's words are in the skipped "
+                        f"sections listed above. Make sure none of them matter.")
+
     # ── Images and the manifest ──────────────────────────────────────
     if library and library.refs:
         captioned = sum(1 for r in library.refs.values() if r.caption)
@@ -1112,7 +1217,7 @@ def convert_single_epub(
         log(f"  Dry run done: {file_counter} file(s) would be created "
             f"({chapter_counter} chapters), {len(notes.issues)} issue(s). "
             f"Nothing was written.")
-        return True
+        return hard_failures == 0
 
     # Write conversion notes
     notes.write(os.path.join(output_dir, NOTES_NAME))
@@ -1207,7 +1312,7 @@ def convert_batch(
             )
             if ok:
                 succeeded += 1
-            else:
+            elif not (cancel_check and cancel_check()):
                 failed += 1
         except Exception as e:
             if on_progress:
@@ -1216,6 +1321,11 @@ def convert_batch(
 
         if on_book_done:
             on_book_done(epub_path, ok)
+
+    if succeeded + failed < total:      # stopped partway through the last one
+        if on_progress:
+            on_progress("Batch cancelled.")
+        return {"total": total, "succeeded": succeeded, "failed": failed, "cancelled": True}
 
     if on_progress:
         on_progress(f"Batch complete: {succeeded}/{total} succeeded, {failed} failed.")

@@ -6,12 +6,13 @@ NCX navigation labels, images, and classified spine items.
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import ebooklib
 from ebooklib import epub
 from lxml import etree
 
+from epub2docx import styles
 from epub2docx.constants import (
     FRONT_MATTER_KEYWORDS,
     BACK_MATTER_KEYWORDS,
@@ -21,6 +22,7 @@ from epub2docx.constants import (
     SPINE_ID_PREFIX,
     CHAPTER_HEADING_PATTERN,
     CHAPTER_ID_PATTERN,
+    PART_HEADING_PATTERN,
 )
 
 # Classifications that mark where the book proper begins. Unlabelled
@@ -29,6 +31,19 @@ from epub2docx.constants import (
 # a cast list, a map caption — not "Chapter 1".
 BODY_ANCHOR_CLASSIFICATIONS = {
     "prologue", "part_divider", "introduction", "foreword", "preface",
+}
+
+
+# A "Part One" page with more on it than this has a chapter on it too.
+PART_PAGE_MAX_WORDS = 150
+
+# A page that is skipped for what it's called has to be about the size that
+# sort of page is. Longer than this, in words, and the name is wrong. Part
+# dividers are the converter's to judge: in a book made of Parts, the Part's
+# own page is where its text starts.
+MOST_WORDS = {
+    "cover": 150, "title_page": 150,
+    "toc": 3000, "copyright": 3000, "praise": 3000, "also_by": 3000,
 }
 
 
@@ -73,12 +88,19 @@ def parse_epub(epub_path: str) -> ParsedEpub:
     author = _get_metadata(book, "creator") or ""
 
     # Build NCX label lookup: href -> label
-    ncx_labels = _build_ncx_labels(book)
+    ncx_labels, second_labels = _build_ncx_labels(book)
 
     # Build image lookup: href -> bytes
     images = {}
     for item in book.get_items_of_type(ebooklib.ITEM_IMAGE):
         images[item.get_name()] = item.get_content()
+
+    sheets = {}
+    for item in book.get_items_of_type(ebooklib.ITEM_STYLE):
+        css = item.get_content()
+        if isinstance(css, bytes):
+            css = css.decode("utf-8", "replace")
+        sheets[styles.sheet_name(item.get_name())] = styles.parse_css(css)
 
     # Classify spine items. Chapter numbering is owned entirely by the
     # converter (it can split one spine item into many chapters).
@@ -91,9 +113,21 @@ def parse_epub(epub_path: str) -> ParsedEpub:
 
         href = item.get_name()
         ncx_label = ncx_labels.get(href)
-        content = _clean_page(item)
+        content = _clean_page(item, sheets)
 
-        classification = _classify_item(item_id, ncx_label, content)
+        classification = _classify_item(item_id, ncx_label, content, title)
+        words = len(_extract_text_from_html(content).split())
+        if classification == "part_divider" and words > PART_PAGE_MAX_WORDS \
+                and second_labels.get(href):
+            # "Part One" and its first chapter share a file. The chapter is
+            # what the file holds.
+            ncx_label = second_labels[href]
+            classification = _classify_item(item_id, ncx_label, content, title)
+        if words > MOST_WORDS.get(classification, words):
+            # Called a title page, but there's a book in it
+            if classification in ("cover", "title_page", "toc"):
+                ncx_label = None
+            classification = "chapter"
 
         spine_items.append(SpineItem(
             item_id=item_id,
@@ -113,7 +147,7 @@ def parse_epub(epub_path: str) -> ParsedEpub:
     )
 
 
-def _clean_page(item) -> bytes:
+def _clean_page(item, sheets=None) -> bytes:
     """A spine item's markup, as the publisher wrote it.
 
     ebooklib's own get_content() re-indents the page. Where a paragraph
@@ -123,6 +157,9 @@ def _clean_page(item) -> bytes:
 
     Comments and processing instructions go too: they are notes between
     typesetters, and their text used to surface in the middle of a sentence.
+
+    Only the body is kept, so anything the stylesheet makes italic or bold is
+    marked on the elements themselves before the page's head is let go.
     """
     raw = getattr(item, "content", None)
     if not isinstance(raw, (bytes, str)) or not raw:
@@ -147,11 +184,15 @@ def _clean_page(item) -> bytes:
     for node in list(body.iter(etree.Comment, etree.ProcessingInstruction)):
         _remove_keeping_tail(node)
 
+    styles.mark_styles(body, styles.page_rules(raw, sheets or {}))
+
     # Rebuild a bare page. Attributes on <body> were never kept before and
     # are layout, not content.
     page = etree.Element("html")
     new_body = etree.SubElement(page, "body")
     new_body.text = body.text
+    if body.get(styles.MARK):
+        new_body.set(styles.MARK, body.get(styles.MARK))
     for child in list(body):
         new_body.append(child)
     markup = etree.tostring(page, encoding="unicode")
@@ -200,29 +241,33 @@ def _get_metadata(book, key: str) -> Optional[str]:
     return None
 
 
-def _build_ncx_labels(book) -> Dict[str, str]:
-    """Build a mapping of href -> NCX/TOC label.
+def _build_ncx_labels(book) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Map each href to its NCX/TOC label, and to the next label after that.
 
     The first TOC entry that points at a file wins. Nested entries usually
     point at anchors inside the same file ("Appendix" -> app.htm, then
     "House Stark" -> app.htm#rh2 …); letting those overwrite the parent
     turned every appendix into a chapter named after its last subsection.
     """
-    labels = {}
+    labels: Dict[str, str] = {}
+    second: Dict[str, str] = {}
+
+    def add(href, title):
+        href = href.split("#")[0] if href else ""
+        if href and title:
+            if href in labels:
+                second.setdefault(href, title)
+            else:
+                labels[href] = title
 
     def _walk_toc(toc_items):
         for item in toc_items:
             if isinstance(item, tuple):
                 section, children = item
-                # Section itself
-                href = section.href.split("#")[0] if section.href else ""
-                if href and section.title:
-                    labels.setdefault(href, section.title)
+                add(section.href, section.title)
                 _walk_toc(children)
             else:
-                href = item.href.split("#")[0] if item.href else ""
-                if href and item.title:
-                    labels.setdefault(href, item.title)
+                add(item.href, item.title)
 
     # Depending on its version, ebooklib hands back an empty or one-line
     # table of contents bare instead of in a list.
@@ -232,10 +277,11 @@ def _build_ncx_labels(book) -> Dict[str, str]:
     elif isinstance(toc, tuple) and len(toc) == 2 and isinstance(toc[1], (list, tuple)):
         toc = [toc]
     _walk_toc(toc)
-    return labels
+    return labels, second
 
 
-def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> str:
+def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes,
+                   book_title: str = "") -> str:
     """Classify a spine item based on its ID, NCX label, and content."""
 
     # Author's notes first: publishers sometimes give "A Note on Chronology"
@@ -264,7 +310,7 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
                 return classification
 
         # Check for part dividers
-        if re.match(r"^part\s+", label_lower, re.I):
+        if PART_HEADING_PATTERN.match(label_lower):
             return "part_divider"
 
         # Check for chapter labels
@@ -280,7 +326,8 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
             classification = _match_label_keyword(heading_lower, keywords)
             if classification:
                 return classification
-        if re.match(r"^part\s+\S+$", heading_lower, re.I):
+        if re.match(r"^part\s+\S+$", heading_lower) \
+                and PART_HEADING_PATTERN.match(heading_lower):
             return "part_divider"
 
     # Check content: if it's mostly images with little text, it's likely a divider
@@ -293,10 +340,30 @@ def _classify_item(item_id: str, ncx_label: Optional[str], content: bytes) -> st
     # Real chapters have substantial prose; half-titles just have the
     # book title, series name, and/or author.
     if len(text_content.strip()) < 200:
+        if _is_tiny_chapter(text_content, ncx_label, book_title):
+            return "chapter"
         return "half_title"
 
     # Default: treat as a chapter (better to include than skip)
     return "chapter"
+
+
+def _is_tiny_chapter(text: str, label: Optional[str], book_title: str) -> bool:
+    """Tell a one-line chapter ("My mother is a fish.") from a title page.
+
+    The chapter is listed in the table of contents under a name that isn't
+    the book's, and says something: a sentence, past its own heading.
+    """
+    label = _normalize_label(label or "")
+    if not label or label in _normalize_label(book_title):
+        return False
+    rest = " ".join(text.split())
+    words = _normalize_label(rest)
+    if words.startswith(label):
+        rest = rest[len(label):]
+    return (len(rest.split()) >= 3
+            and bool(re.search(r"[.!?\u2026][\"'\u2019\u201d)]*$", rest))
+            and not re.search(r"\bby\s+[A-Z]", rest))
 
 
 def is_chapter_item(item: SpineItem, heading: Optional[str]) -> bool:
