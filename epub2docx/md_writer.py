@@ -165,6 +165,15 @@ def _render_block(runs: List[AddRun], style: str) -> str:
 
 def _render_runs(runs: List[AddRun]) -> str:
     """Merge adjacent same-format runs, then emit them with emphasis marks."""
+    # A plain space between two italic pieces is a seam in the publisher's
+    # markup: *A true* *artisan* is one phrase.
+    for i in range(1, len(runs) - 1):
+        before, gap, after = runs[i - 1:i + 2]
+        if (gap.text and gap.text != "\n" and not gap.text.strip()
+                and "\n" not in (before.text, after.text)
+                and (before.bold, before.italic) == (after.bold, after.italic)):
+            runs = runs[:i] + [AddRun(gap.text, before.bold, before.italic)] + runs[i + 1:]
+
     merged: List[list] = []  # [text, bold, italic]
     for r in runs:
         if r.text == "\n":

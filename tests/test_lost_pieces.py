@@ -73,11 +73,18 @@ class TestStylesheets(BookTest):
     def test_a_styled_drop_cap_is_still_one_word(self):
         text = self.convert_styled(
             '<p><span class="dc">T</span>HE NIGHT was cold.</p>'
-            '<p><span class="dc">\u201cI</span> know.</p><p>A<b>CKNOWLEDGMENTS</b></p>',
+            '<p><span class="dc">\u201cI</span> know.</p><p>A<b>CKNOWLEDGMENTS</b></p>'
+            '<p><b>DRAMATIS</b> P<b>ERSONAE</b></p>',
             ".dc { font-weight: bold }")
         self.assertIn("\nTHE NIGHT was cold.", text)
         self.assertIn("\n\u201cI know.", text)
         self.assertIn("**ACKNOWLEDGMENTS**", text)
+        self.assertIn("**DRAMATIS PERSONAE**", text)
+
+    def test_italics_in_pieces_are_joined(self):
+        text = self.convert_styled(
+            '<p><i class="a">A true</i> <i class="a">artisan</i>. <i>So</i>, <i>rich</i>!</p>', "")
+        self.assertIn("*A true artisan*. *So*, *rich*!", text)
 
     def test_selectors(self):
         body = etree.fromstring(

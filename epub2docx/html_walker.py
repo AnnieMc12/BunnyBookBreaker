@@ -556,3 +556,12 @@ def _plain_drop_cap(runs: List[AddRun]):
     if (len(runs) >= 2 and ONE_LETTER.match(runs[0].text)
             and runs[1].text[:1].isalpha()):
         runs[0] = AddRun(text=runs[0].text, bold=runs[1].bold, italic=runs[1].italic)
+    # Small capitals are faked the same way, in the middle of a line:
+    # "D<b>RAMATIS</b> P<b>ERSONAE</b>". Hand each letter to its word.
+    for i in range(len(runs) - 1):
+        text, rest = runs[i].text, runs[i + 1]
+        if (re.search(r"(?:^|\s)[^\W\d_]$", text) and text[-1].isupper()
+                and rest.text[:2].isalpha() and rest.text[:2].isupper()):
+            runs[i] = AddRun(text=text[:-1], bold=runs[i].bold, italic=runs[i].italic)
+            runs[i + 1] = AddRun(text=text[-1] + rest.text, bold=rest.bold,
+                                 italic=rest.italic)
